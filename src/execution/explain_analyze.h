@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -244,6 +245,11 @@ class ExplainAnalyzeRunner {
             }
         }
         for (auto &cond : query->conds) {
+            std::set<std::string> tables;
+            condition_tables(cond, tables);
+            if (tables.size() <= 1) {
+                continue;
+            }
             if (cond.lhs_col.tab_name == table) {
                 cols.insert(cond.lhs_col.col_name);
             }
@@ -252,6 +258,147 @@ class ExplainAnalyzeRunner {
             }
         }
         return cols;
+    }
+
+    std::vector<Condition> pop_join_conditions(std::vector<Condition> &join_conds, const std::set<std::string> &left_tables,
+                                               const std::set<std::string> &right_tables) {
+        std::vector<Condition> result;
+        auto cond_it = join_conds.begin();
+        while (cond_it != join_conds.end()) {
+            if (condition_connects_sets(*cond_it, left_tables, right_tables)) {
+                result.push_back(*cond_it);
+                cond_it = join_conds.erase(cond_it);
+            } else {
+                ++cond_it;
+            }
+        }
+        return result;
+    }
+
+    void append_residual_join_conditions(const std::shared_ptr<ExplainNode> &root, std::vector<Condition> &join_conds) {
+        auto joined = node_tables(root);
+        auto residual_it = join_conds.begin();
+        while (residual_it != join_conds.end()) {
+            if (condition_within_set(*residual_it, joined)) {
+                root->conditions.push_back(*residual_it);
+                residual_it = join_conds.erase(residual_it);
+            } else {
+                ++residual_it;
+            }
+        }
+    }
+
+    void remove_conditions(std::vector<Condition> &conds, const std::vector<Condition> &used_conds) {
+        for (auto &used : used_conds) {
+            auto it = std::find_if(conds.begin(), conds.end(), [&](const Condition &cond) {
+                return cond_to_string(cond) == cond_to_string(used);
+            });
+            if (it != conds.end()) {
+                conds.erase(it);
+            }
+        }
+    }
+
+    void remove_consumed_join_conditions(const std::shared_ptr<ExplainNode> &node, std::vector<Condition> &join_conds) {
+        if (node->kind == ExplainNode::Kind::Join) {
+            remove_conditions(join_conds, node->conditions);
+        }
+        for (auto &child : node->children) {
+            remove_consumed_join_conditions(child, join_conds);
+        }
+    }
+
+    size_t estimate_join_rows(const std::shared_ptr<ExplainNode> &left, const std::shared_ptr<ExplainNode> &right,
+                              const std::vector<Condition> &conds) {
+        auto candidate = make_join(left, right, conds);
+        auto rows = estimate_node_rows(candidate);
+        reset_rows(left);
+        reset_rows(right);
+        return rows;
+    }
+
+    std::shared_ptr<ExplainNode> build_optimized_join_tree(std::vector<std::shared_ptr<ExplainNode>> leaves,
+                                                           std::vector<Condition> &join_conds) {
+        struct PlanCandidate {
+            std::shared_ptr<ExplainNode> node;
+            size_t rows = std::numeric_limits<size_t>::max();
+            size_t connected_joins = 0;
+            std::string signature;
+        };
+
+        auto table_signature = [&](const std::shared_ptr<ExplainNode> &node) {
+            auto tables = node_tables(node);
+            return join_list(std::vector<std::string>(tables.begin(), tables.end()));
+        };
+        auto conds_between = [&](const std::set<std::string> &left, const std::set<std::string> &right) {
+            std::vector<Condition> conds;
+            for (auto &cond : join_conds) {
+                if (condition_connects_sets(cond, left, right)) {
+                    conds.push_back(cond);
+                }
+            }
+            return conds;
+        };
+        auto make_candidate = [&](const std::shared_ptr<ExplainNode> &node, size_t connected_joins) {
+            PlanCandidate candidate;
+            candidate.node = node;
+            candidate.rows = estimate_node_rows(node);
+            candidate.connected_joins = connected_joins;
+            candidate.signature = table_signature(node);
+            return candidate;
+        };
+        auto better_candidate = [](const PlanCandidate &candidate, const PlanCandidate &current) {
+            if (current.node == nullptr) {
+                return true;
+            }
+            bool candidate_connected = candidate.connected_joins > 0;
+            bool current_connected = current.connected_joins > 0;
+            if (candidate_connected != current_connected) {
+                return candidate_connected;
+            }
+            if (candidate.rows != current.rows) {
+                return candidate.rows < current.rows;
+            }
+            if (candidate.connected_joins != current.connected_joins) {
+                return candidate.connected_joins > current.connected_joins;
+            }
+            return candidate.signature < current.signature;
+        };
+
+        const size_t n = leaves.size();
+        const size_t full_mask = (static_cast<size_t>(1) << n) - 1;
+        std::vector<PlanCandidate> best(full_mask + 1);
+        for (size_t i = 0; i < n; ++i) {
+            best[static_cast<size_t>(1) << i] = make_candidate(leaves[i], 0);
+        }
+
+        for (size_t mask = 1; mask <= full_mask; ++mask) {
+            if (best[mask].node == nullptr) {
+                continue;
+            }
+            for (size_t i = 0; i < n; ++i) {
+                size_t bit = static_cast<size_t>(1) << i;
+                if ((mask & bit) != 0) {
+                    continue;
+                }
+                auto left_tables = node_tables(best[mask].node);
+                auto right_tables = node_tables(leaves[i]);
+                auto conds = conds_between(left_tables, right_tables);
+                size_t new_mask = mask | bit;
+                auto joined = make_join(best[mask].node, leaves[i], conds);
+                PlanCandidate candidate = make_candidate(joined, best[mask].connected_joins + conds.size());
+                if (better_candidate(candidate, best[new_mask])) {
+                    best[new_mask] = std::move(candidate);
+                }
+            }
+        }
+
+        auto root = best[full_mask].node;
+        std::vector<Condition> remaining = join_conds;
+        remove_consumed_join_conditions(root, remaining);
+        append_residual_join_conditions(root, remaining);
+        join_conds = std::move(remaining);
+        return root;
     }
 
     std::shared_ptr<ExplainNode> build_tree(const std::shared_ptr<Query> &query) {
@@ -284,7 +431,7 @@ class ExplainAnalyzeRunner {
             if (!filters.empty()) {
                 node = make_filter(node, filters);
             }
-            if (!root_all) {
+            if (!root_all && query->tables.size() > 1) {
                 std::vector<TabCol> proj_cols;
                 for (auto &col_name : needed_cols_for_table(query, table)) {
                     proj_cols.push_back({table, col_name});
@@ -297,81 +444,22 @@ class ExplainAnalyzeRunner {
             leaves.push_back(node);
         }
 
-        std::vector<size_t> estimated_rows(leaves.size(), 0);
-        for (size_t i = 0; i < leaves.size(); ++i) {
-            estimated_rows[i] = estimate_node_rows(leaves[i]);
+        std::shared_ptr<ExplainNode> root;
+        if (leaves.empty()) {
+            throw InternalError("Explain analyze requires at least one table");
         }
-
-        size_t root_idx = 0;
-        for (size_t i = 1; i < leaves.size(); ++i) {
-            if (estimated_rows[i] < estimated_rows[root_idx] ||
-                (estimated_rows[i] == estimated_rows[root_idx] && *node_tables(leaves[i]).begin() < *node_tables(leaves[root_idx]).begin())) {
-                root_idx = i;
+        if (leaves.size() <= 2) {
+            root = leaves[0];
+            std::set<std::string> joined = node_tables(root);
+            for (size_t i = 1; i < leaves.size(); ++i) {
+                auto right_tables = node_tables(leaves[i]);
+                auto conds_for_join = pop_join_conditions(join_conds, joined, right_tables);
+                root = make_join(root, leaves[i], conds_for_join);
+                joined = node_tables(root);
+                append_residual_join_conditions(root, join_conds);
             }
-        }
-
-        std::shared_ptr<ExplainNode> root = leaves[root_idx];
-        std::vector<bool> used(leaves.size(), false);
-        used[root_idx] = true;
-        std::set<std::string> joined = node_tables(root);
-
-        for (size_t joined_count = 1; joined_count < leaves.size(); ++joined_count) {
-            size_t best_idx = leaves.size();
-            size_t best_cond_count = 0;
-            for (size_t i = 0; i < leaves.size(); ++i) {
-                if (used[i]) {
-                    continue;
-                }
-                auto candidate_tables = node_tables(leaves[i]);
-                size_t cond_count = 0;
-                for (auto &cond : join_conds) {
-                    if (condition_connects_sets(cond, joined, candidate_tables)) {
-                        cond_count++;
-                    }
-                }
-
-                bool candidate_connected = cond_count > 0;
-                bool best_connected = best_cond_count > 0;
-                bool better = best_idx == leaves.size() || (candidate_connected && !best_connected) ||
-                              (candidate_connected == best_connected && cond_count > best_cond_count) ||
-                              (candidate_connected == best_connected && cond_count == best_cond_count &&
-                               estimated_rows[i] < estimated_rows[best_idx]) ||
-                              (candidate_connected == best_connected && cond_count == best_cond_count &&
-                               estimated_rows[i] == estimated_rows[best_idx] &&
-                               *candidate_tables.begin() < *node_tables(leaves[best_idx]).begin());
-                if (better) {
-                    best_idx = i;
-                    best_cond_count = cond_count;
-                }
-            }
-            if (best_idx == leaves.size()) {
-                break;
-            }
-
-            auto right = leaves[best_idx];
-            auto right_tables = node_tables(right);
-            std::vector<Condition> conds_for_join;
-            auto cond_it = join_conds.begin();
-            while (cond_it != join_conds.end()) {
-                if (condition_connects_sets(*cond_it, joined, right_tables)) {
-                    conds_for_join.push_back(*cond_it);
-                    cond_it = join_conds.erase(cond_it);
-                } else {
-                    ++cond_it;
-                }
-            }
-            root = make_join(root, right, conds_for_join);
-            used[best_idx] = true;
-            joined = node_tables(root);
-            auto residual_it = join_conds.begin();
-            while (residual_it != join_conds.end()) {
-                if (condition_within_set(*residual_it, joined)) {
-                    root->conditions.push_back(*residual_it);
-                    residual_it = join_conds.erase(residual_it);
-                } else {
-                    ++residual_it;
-                }
-            }
+        } else {
+            root = build_optimized_join_tree(leaves, join_conds);
         }
 
         std::vector<TabCol> root_cols = query->cols;
