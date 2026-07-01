@@ -25,6 +25,7 @@ See the Mulan PSL v2 for more details. */
 #include "executor_abstract.h"
 #include "transaction/transaction_manager.h"
 #include "optimizer/planner.h"
+#include "recovery/log_recovery.h"
 
 class Planner;
 
@@ -35,8 +36,10 @@ class QlManager {
     Planner *planner_;
 
    public:
-    QlManager(SmManager *sm_manager, TransactionManager *txn_mgr, Planner *planner) 
+    QlManager(SmManager *sm_manager, TransactionManager *txn_mgr, Planner *planner)
         : sm_manager_(sm_manager),  txn_mgr_(txn_mgr), planner_(planner) {}
+
+    void set_recovery_manager(RecoveryManager *recovery_manager) { recovery_manager_ = recovery_manager; }
 
     void run_mutli_query(std::shared_ptr<Plan> plan, Context *context);
     void run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Context *context);
@@ -46,4 +49,7 @@ class QlManager {
     void run_dml(std::unique_ptr<AbstractExecutor> exec);
 
     void explain_analyze(std::shared_ptr<Plan> plan, Context *context);
+
+   private:
+    RecoveryManager *recovery_manager_ = nullptr;
 };

@@ -65,6 +65,8 @@ public:
 
     void abort(Transaction* txn, LogManager* log_manager);
 
+    void abort_running_transactions(LogManager* log_manager);
+
     ConcurrencyMode get_concurrency_mode() { return concurrency_mode_; }
 
     void set_concurrency_mode(ConcurrencyMode concurrency_mode) { concurrency_mode_ = concurrency_mode; }

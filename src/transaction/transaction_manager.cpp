@@ -20,13 +20,17 @@ void ClearWriteSet(Transaction *txn) {
 }  // namespace
 
 Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager) {
-    (void)log_manager;
     if (txn == nullptr) {
         txn = new Transaction(next_txn_id_++);
     }
     txn->set_state(TransactionState::GROWING);
     txn->set_start_ts(next_timestamp_++);
     txn->set_serializable(default_serializable_);
+    if (log_manager != nullptr) {
+        BeginLogRecord log_record(txn->get_transaction_id());
+        lsn_t lsn = log_manager->add_log_to_buffer(&log_record);
+        txn->set_prev_lsn(lsn);
+    }
 
     std::unique_lock<std::mutex> lock(latch_);
     txn_map[txn->get_transaction_id()] = txn;
@@ -34,9 +38,15 @@ Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager
 }
 
 void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
-    (void)log_manager;
     if (txn == nullptr) {
         return;
+    }
+    if (log_manager != nullptr) {
+        CommitLogRecord log_record(txn->get_transaction_id());
+        log_record.prev_lsn_ = txn->get_prev_lsn();
+        lsn_t lsn = log_manager->add_log_to_buffer(&log_record);
+        txn->set_prev_lsn(lsn);
+        log_manager->flush_log_to_disk();
     }
     timestamp_t commit_ts = ++last_commit_ts_;
     txn->set_commit_ts(commit_ts);
@@ -55,7 +65,6 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
 }
 
 void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
-    (void)log_manager;
     if (txn == nullptr) {
         return;
     }
@@ -116,7 +125,30 @@ void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
     }
     ClearWriteSet(txn);
     remove_txn_metadata(txn->get_transaction_id());
+    if (log_manager != nullptr) {
+        AbortLogRecord log_record(txn->get_transaction_id());
+        log_record.prev_lsn_ = txn->get_prev_lsn();
+        lsn_t lsn = log_manager->add_log_to_buffer(&log_record);
+        txn->set_prev_lsn(lsn);
+        log_manager->flush_log_to_disk();
+    }
     txn->set_state(TransactionState::ABORTED);
+}
+
+void TransactionManager::abort_running_transactions(LogManager *log_manager) {
+    std::vector<Transaction *> txns;
+    {
+        std::unique_lock<std::mutex> lock(latch_);
+        for (auto &[id, txn] : txn_map) {
+            if (txn != nullptr && txn->get_state() != TransactionState::COMMITTED &&
+                txn->get_state() != TransactionState::ABORTED) {
+                txns.push_back(txn);
+            }
+        }
+    }
+    for (auto *txn : txns) {
+        abort(txn, log_manager);
+    }
 }
 
 std::unique_ptr<RmRecord> TransactionManager::get_visible_record(const std::string &tab_name, const Rid &rid,
