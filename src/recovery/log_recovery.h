@@ -5,6 +5,7 @@
 #include <set>
 #include <unordered_map>
 #include <vector>
+#include <functional>
 
 #include "log_manager.h"
 #include "storage/disk_manager.h"
@@ -35,10 +36,11 @@ public:
 private:
     int checkpoint_offset();
     void load_logs();
+    void scan_logs(const std::function<void(std::unique_ptr<LogRecord>)>& visitor);
     std::unique_ptr<LogRecord> deserialize_log(const char* data);
     void apply_redo(LogRecord* log_record);
     void apply_undo(LogRecord* log_record);
-    void flush_all_table_pages();
+    void flush_all_table_pages(bool rebuild_indexes);
     void ensure_page_exists(RmFileHandle* fh, page_id_t page_no);
     bool record_exists(RmFileHandle* fh, const Rid& rid);
 

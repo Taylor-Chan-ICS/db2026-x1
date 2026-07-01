@@ -74,9 +74,12 @@ std::unique_ptr<LogRecord> RecoveryManager::deserialize_log(const char* data) {
 
 void RecoveryManager::load_logs() {
     logs_.clear();
-    undo_list_.clear();
-    redo_list_.clear();
+    scan_logs([&](std::unique_ptr<LogRecord> log_record) {
+        logs_.push_back(std::move(log_record));
+    });
+}
 
+void RecoveryManager::scan_logs(const std::function<void(std::unique_ptr<LogRecord>)>& visitor) {
     int offset = checkpoint_offset();
     int bytes = 0;
     while ((bytes = disk_manager_->read_log(buffer_.buffer_, LOG_HEADER_SIZE, offset)) == LOG_HEADER_SIZE) {
@@ -88,7 +91,7 @@ void RecoveryManager::load_logs() {
         if (read_bytes != static_cast<int>(len)) {
             break;
         }
-        logs_.push_back(deserialize_log(buffer_.buffer_));
+        visitor(deserialize_log(buffer_.buffer_));
         offset += len;
     }
 }
@@ -110,8 +113,10 @@ bool RecoveryManager::record_exists(RmFileHandle* fh, const Rid& rid) {
 }
 
 void RecoveryManager::analyze() {
-    load_logs();
-    for (auto& log_record : logs_) {
+    logs_.clear();
+    undo_list_.clear();
+    redo_list_.clear();
+    scan_logs([&](std::unique_ptr<LogRecord> log_record) {
         switch (log_record->log_type_) {
             case LogType::begin:
                 undo_list_.insert(log_record->log_tid_);
@@ -121,11 +126,12 @@ void RecoveryManager::analyze() {
                 redo_list_.insert(log_record->log_tid_);
                 break;
             case LogType::ABORT:
+                undo_list_.erase(log_record->log_tid_);
                 break;
             default:
                 break;
         }
-    }
+    });
 }
 
 void RecoveryManager::apply_redo(LogRecord* log_record) {
@@ -165,12 +171,12 @@ void RecoveryManager::apply_redo(LogRecord* log_record) {
 }
 
 void RecoveryManager::redo() {
-    for (auto& log_record : logs_) {
+    scan_logs([&](std::unique_ptr<LogRecord> log_record) {
         if (redo_list_.count(log_record->log_tid_) == 0) {
-            continue;
+            return;
         }
         apply_redo(log_record.get());
-    }
+    });
 }
 
 void RecoveryManager::apply_undo(LogRecord* log_record) {
@@ -212,21 +218,37 @@ void RecoveryManager::apply_undo(LogRecord* log_record) {
 }
 
 void RecoveryManager::undo() {
-    for (auto it = logs_.rbegin(); it != logs_.rend(); ++it) {
-        if (undo_list_.count((*it)->log_tid_) == 0) {
-            continue;
+    std::vector<std::unique_ptr<LogRecord>> undo_logs;
+    scan_logs([&](std::unique_ptr<LogRecord> log_record) {
+        if (undo_list_.count(log_record->log_tid_) == 0) {
+            return;
         }
+        switch (log_record->log_type_) {
+            case LogType::INSERT:
+            case LogType::DELETE:
+            case LogType::UPDATE:
+                undo_logs.push_back(std::move(log_record));
+                break;
+            default:
+                break;
+        }
+    });
+    for (auto it = undo_logs.rbegin(); it != undo_logs.rend(); ++it) {
         apply_undo(it->get());
     }
-    flush_all_table_pages();
+    flush_all_table_pages(true);
 }
 
-void RecoveryManager::flush_all_table_pages() {
+void RecoveryManager::flush_all_table_pages(bool rebuild_indexes) {
     for (auto& entry : sm_manager_->fhs_) {
         RmFileHandle* fh = entry.second.get();
         disk_manager_->write_page(fh->GetFd(), RM_FILE_HDR_PAGE, reinterpret_cast<char*>(&fh->file_hdr_),
                                   sizeof(fh->file_hdr_));
         buffer_pool_manager_->flush_all_pages(fh->GetFd());
+    }
+    if (!rebuild_indexes) {
+        sm_manager_->flush_meta();
+        return;
     }
     for (auto& table_entry : sm_manager_->fhs_) {
         TabMeta& tab = sm_manager_->db_.get_table(table_entry.first);
@@ -243,7 +265,7 @@ void RecoveryManager::create_static_checkpoint(LogManager* log_manager) {
     CheckpointLogRecord checkpoint;
     log_manager->add_log_to_buffer(&checkpoint);
     log_manager->flush_log_to_disk();
-    flush_all_table_pages();
+    flush_all_table_pages(false);
 
     std::ofstream ofs(RESTART_FILE_NAME, std::ios::trunc);
     ofs << offset;

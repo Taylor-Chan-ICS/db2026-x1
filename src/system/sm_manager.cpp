@@ -85,7 +85,7 @@ void SmManager::drop_db(const std::string& db_name) {
  * @description: 打开数据库，找到数据库对应的文件夹，并加载数据库元数据和相关文件
  * @param {string&} db_name 数据库名称，与文件夹同名
  */
-void SmManager::open_db(const std::string& db_name) {
+void SmManager::open_db(const std::string& db_name, bool rebuild_indexes) {
     if (!is_dir(db_name)) {
         throw DatabaseNotFoundError(db_name);
     }
@@ -108,7 +108,9 @@ void SmManager::open_db(const std::string& db_name) {
         for (auto &index : entry.second.indexes) {
             std::string ix_name = ix_manager_->get_index_name(tab_name, index.cols);
             ihs_.emplace(ix_name, ix_manager_->open_index(tab_name, index.cols));
-            rebuild_index(tab_name, index);
+            if (rebuild_indexes) {
+                rebuild_index(tab_name, index);
+            }
         }
     }
 
