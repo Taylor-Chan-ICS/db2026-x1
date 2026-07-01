@@ -88,6 +88,8 @@ public:
     bool before_write(const std::string &tab_name, const Rid &rid, const RmRecord *old_rec,
                       const RmRecord *new_rec, bool is_insert, Context *context);
 
+    void check_insert_write_conflict(const std::string &tab_name, const RmRecord *rec, Context *context);
+
     void record_write(const std::string &tab_name, const Rid &rid, const RmRecord *rec, bool deleted,
                       Context *context);
 

@@ -292,6 +292,42 @@ bool TransactionManager::before_write(const std::string &tab_name, const Rid &ri
     return true;
 }
 
+void TransactionManager::check_insert_write_conflict(const std::string &tab_name, const RmRecord *rec,
+                                                     Context *context) {
+    Transaction *txn = context == nullptr ? nullptr : context->txn_;
+    if (txn == nullptr || rec == nullptr) {
+        return;
+    }
+    TabMeta &tab = sm_manager_->db_.get_table(tab_name);
+    if (tab.indexes.empty()) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    for (auto &[key, versions] : versions_) {
+        if (key.tab_name != tab_name) {
+            continue;
+        }
+        for (auto vit = versions.rbegin(); vit != versions.rend(); ++vit) {
+            if (vit->txn_id == txn->get_transaction_id() || vit->record == nullptr) {
+                continue;
+            }
+            bool concurrent_or_newer = vit->commit_ts == INVALID_TS || vit->commit_ts > txn->get_start_ts();
+            if (!concurrent_or_newer) {
+                break;
+            }
+            for (auto &index : tab.indexes) {
+                auto lhs_key = SmManager::make_index_key(index, rec->data);
+                auto rhs_key = SmManager::make_index_key(index, vit->record->data);
+                if (memcmp(lhs_key.data(), rhs_key.data(), index.col_tot_len) == 0) {
+                    throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
+                }
+            }
+            break;
+        }
+    }
+}
+
 void TransactionManager::record_write(const std::string &tab_name, const Rid &rid, const RmRecord *rec, bool deleted,
                                       Context *context) {
     Transaction *txn = context == nullptr ? nullptr : context->txn_;
