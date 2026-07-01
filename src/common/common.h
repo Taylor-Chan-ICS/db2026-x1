@@ -107,6 +107,9 @@ struct Condition {
 struct SetClause {
     TabCol lhs;
     Value rhs;
+    bool is_rhs_col = false;
+    TabCol rhs_col;
+    char op = 0;
 };
 
 struct AggregateOperand {

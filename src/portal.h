@@ -26,6 +26,7 @@ See the Mulan PSL v2 for more details. */
 #include "execution/executor_aggregate.h"
 #include "execution/executor_union.h"
 #include "execution/execution_sort.h"
+#include "transaction/transaction_manager.h"
 #include "common/common.h"
 
 typedef enum portalTag{
@@ -53,10 +54,12 @@ class Portal
 {
    private:
     SmManager *sm_manager_;
+    TransactionManager *txn_manager_ = nullptr;
     
 
    public:
     Portal(SmManager *sm_manager) : sm_manager_(sm_manager){}
+    void set_txn_manager(TransactionManager *txn_manager) { txn_manager_ = txn_manager; }
     ~Portal(){}
 
     // 将查询执行计划转换成对应的算子树
@@ -67,6 +70,8 @@ class Portal
             return std::make_shared<PortalStmt>(PORTAL_CMD_UTILITY, std::vector<TabCol>(), std::unique_ptr<AbstractExecutor>(),plan);
         } else if(auto x = std::dynamic_pointer_cast<SetKnobPlan>(plan)) {
             return std::make_shared<PortalStmt>(PORTAL_CMD_UTILITY, std::vector<TabCol>(), std::unique_ptr<AbstractExecutor>(), plan); 
+        } else if(auto x = std::dynamic_pointer_cast<SetIsolationPlan>(plan)) {
+            return std::make_shared<PortalStmt>(PORTAL_CMD_UTILITY, std::vector<TabCol>(), std::unique_ptr<AbstractExecutor>(), plan);
         } else if (auto x = std::dynamic_pointer_cast<ExplainAnalyzePlan>(plan)) {
             return std::make_shared<PortalStmt>(PORTAL_EXPLAIN_ANALYZE, std::vector<TabCol>(), std::unique_ptr<AbstractExecutor>(), plan);
         } else if (auto x = std::dynamic_pointer_cast<DDLPlan>(plan)) {
@@ -87,7 +92,7 @@ class Portal
                     for (scan->beginTuple(); !scan->is_end(); scan->nextTuple()) {
                         rids.push_back(scan->rid());
                     }
-                    std::unique_ptr<AbstractExecutor> root =std::make_unique<UpdateExecutor>(sm_manager_, 
+                    std::unique_ptr<AbstractExecutor> root =std::make_unique<UpdateExecutor>(sm_manager_, txn_manager_,
                                                             x->tab_name_, x->set_clauses_, x->conds_, rids, context);
                     return std::make_shared<PortalStmt>(PORTAL_DML_WITHOUT_SELECT, std::vector<TabCol>(), std::move(root), plan);
                 }
@@ -100,7 +105,7 @@ class Portal
                     }
 
                     std::unique_ptr<AbstractExecutor> root =
-                        std::make_unique<DeleteExecutor>(sm_manager_, x->tab_name_, x->conds_, rids, context);
+                        std::make_unique<DeleteExecutor>(sm_manager_, txn_manager_, x->tab_name_, x->conds_, rids, context);
 
                     return std::make_shared<PortalStmt>(PORTAL_DML_WITHOUT_SELECT, std::vector<TabCol>(), std::move(root), plan);
                 }
@@ -108,7 +113,7 @@ class Portal
                 case T_Insert:
                 {
                     std::unique_ptr<AbstractExecutor> root =
-                            std::make_unique<InsertExecutor>(sm_manager_, x->tab_name_, x->values_, context);
+                            std::make_unique<InsertExecutor>(sm_manager_, txn_manager_, x->tab_name_, x->values_, context);
             
                     return std::make_shared<PortalStmt>(PORTAL_DML_WITHOUT_SELECT, std::vector<TabCol>(), std::move(root), plan);
                 }
@@ -171,10 +176,10 @@ class Portal
                                                         x->sel_cols_);
         } else if(auto x = std::dynamic_pointer_cast<ScanPlan>(plan)) {
             if(x->tag == T_SeqScan) {
-                return std::make_unique<SeqScanExecutor>(sm_manager_, x->tab_name_, x->conds_, context, x->real_tab_name_);
+                return std::make_unique<SeqScanExecutor>(sm_manager_, txn_manager_, x->tab_name_, x->conds_, context, x->real_tab_name_);
             }
             else {
-                return std::make_unique<IndexScanExecutor>(sm_manager_, x->tab_name_, x->conds_, x->index_col_names_, context, x->real_tab_name_);
+                return std::make_unique<IndexScanExecutor>(sm_manager_, txn_manager_, x->tab_name_, x->conds_, x->index_col_names_, context, x->real_tab_name_);
             } 
         } else if(auto x = std::dynamic_pointer_cast<JoinPlan>(plan)) {
             std::unique_ptr<AbstractExecutor> left = convert_plan_executor(x->left_, context);

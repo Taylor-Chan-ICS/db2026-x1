@@ -13,6 +13,7 @@ See the Mulan PSL v2 for more details. */
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -75,6 +76,9 @@ class Transaction {
     inline void set_txn_mode(bool txn_mode) { txn_mode_ = txn_mode; }
     inline bool get_txn_mode() { return txn_mode_; }
 
+    inline void set_serializable(bool serializable) { serializable_ = serializable; }
+    inline bool is_serializable() const { return serializable_; }
+
     inline void set_start_ts(timestamp_t start_ts) { start_ts_ = start_ts; }
     inline timestamp_t get_start_ts() { return start_ts_; }
 
@@ -99,6 +103,10 @@ class Transaction {
 
     inline timestamp_t get_read_ts() const { return read_ts_; }
     inline timestamp_t get_commit_ts() const { return commit_ts_; }
+    inline void set_commit_ts(timestamp_t commit_ts) { commit_ts_ = commit_ts; }
+
+    inline std::set<txn_id_t> &rw_in() { return rw_in_; }
+    inline std::set<txn_id_t> &rw_out() { return rw_out_; }
 
     /** 修改现有的撤销日志 */
     inline auto ModifyUndoLog(int log_idx, UndoLog new_log) {
@@ -125,7 +133,8 @@ class Transaction {
 
 
    private:
-    bool txn_mode_;                   // 用于标识当前事务为显式事务还是单条SQL语句的隐式事务
+    bool txn_mode_;
+    bool serializable_ = false;
     TransactionState state_;          // 事务状态
     IsolationLevel isolation_level_;  // 事务的隔离级别，默认隔离级别为可串行化
     std::thread::id thread_id_;       // 当前事务对应的线程id
@@ -141,6 +150,8 @@ class Transaction {
   std::atomic<timestamp_t> read_ts_{0};
   /** 提交时间戳 */
   std::atomic<timestamp_t> commit_ts_{INVALID_TS};
+  std::set<txn_id_t> rw_in_;
+  std::set<txn_id_t> rw_out_;
   /**
   * @brief 存储撤销日志。
   * 其他撤销日志/表堆将存储 (txn_id, index) 对，因此只能向此vector中追加内容或就地更新内容，而不能删除任何内容。

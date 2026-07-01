@@ -17,10 +17,12 @@ See the Mulan PSL v2 for more details. */
 #include "index/ix.h"
 #include "record/rm_scan.h"
 #include "system/sm.h"
+#include "transaction/transaction_manager.h"
 
 class SeqScanExecutor : public AbstractExecutor {
    private:
     std::string tab_name_;              // 表的名称
+    std::string real_tab_name_;
     std::vector<Condition> conds_;      // scan的条件
     RmFileHandle *fh_;                  // 表的数据文件句柄
     std::vector<ColMeta> cols_;         // scan后生成的记录的字段
@@ -28,16 +30,20 @@ class SeqScanExecutor : public AbstractExecutor {
     std::vector<Condition> fed_conds_;  // 同conds_，两个字段相同
 
     Rid rid_;
-    std::unique_ptr<RecScan> scan_;     // table_iterator
+    std::vector<Rid> matched_rids_;
+    size_t cursor_ = 0;
 
     SmManager *sm_manager_;
+    TransactionManager *txn_manager_;
 
    public:
-    SeqScanExecutor(SmManager *sm_manager, std::string tab_name, std::vector<Condition> conds, Context *context,
+    SeqScanExecutor(SmManager *sm_manager, TransactionManager *txn_manager, std::string tab_name, std::vector<Condition> conds, Context *context,
                     std::string real_tab_name = "") {
         sm_manager_ = sm_manager;
+        txn_manager_ = txn_manager;
         tab_name_ = std::move(tab_name);
         std::string real_name = real_tab_name.empty() ? tab_name_ : std::move(real_tab_name);
+        real_tab_name_ = real_name;
         conds_ = std::move(conds);
         TabMeta &tab = sm_manager_->db_.get_table(real_name);
         fh_ = sm_manager_->fhs_.at(real_name).get();
@@ -53,39 +59,37 @@ class SeqScanExecutor : public AbstractExecutor {
     }
 
     void beginTuple() override {
-        scan_ = std::make_unique<RmScan>(fh_);
-        while (!scan_->is_end()) {
-            rid_ = scan_->rid();
-            auto rec = fh_->get_record(rid_, context_);
+        matched_rids_.clear();
+        cursor_ = 0;
+        auto all_rids = txn_manager_->get_all_rids(real_tab_name_, context_);
+        for (auto &rid : all_rids) {
+            auto rec = txn_manager_->get_visible_record(real_tab_name_, rid, context_);
             if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
-                return;
+                matched_rids_.push_back(rid);
             }
-            scan_->next();
+        }
+        txn_manager_->record_select_read(real_tab_name_, fed_conds_, cols_, matched_rids_, context_);
+        if (!matched_rids_.empty()) {
+            rid_ = matched_rids_[0];
         }
     }
 
     void nextTuple() override {
-        if (scan_ == nullptr || scan_->is_end()) {
-            return;
+        if (cursor_ < matched_rids_.size()) {
+            cursor_++;
         }
-        scan_->next();
-        while (!scan_->is_end()) {
-            rid_ = scan_->rid();
-            auto rec = fh_->get_record(rid_, context_);
-            if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
-                return;
-            }
-            scan_->next();
+        if (cursor_ < matched_rids_.size()) {
+            rid_ = matched_rids_[cursor_];
         }
     }
 
     std::unique_ptr<RmRecord> Next() override {
-        return fh_->get_record(rid_, context_);
+        return txn_manager_->get_visible_record(real_tab_name_, rid_, context_);
     }
 
     Rid &rid() override { return rid_; }
 
-    bool is_end() const override { return scan_ == nullptr || scan_->is_end(); }
+    bool is_end() const override { return cursor_ >= matched_rids_.size(); }
 
     size_t tupleLen() const override { return len_; }
 

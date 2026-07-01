@@ -210,9 +210,14 @@ struct SelectItem : public TreeNode {
 struct SetClause : public TreeNode {
     std::string col_name;
     std::shared_ptr<Value> val;
+    std::shared_ptr<Col> rhs_col;
+    char op;
 
     SetClause(std::string col_name_, std::shared_ptr<Value> val_) :
-            col_name(std::move(col_name_)), val(std::move(val_)) {}
+            col_name(std::move(col_name_)), val(std::move(val_)), op(0) {}
+
+    SetClause(std::string col_name_, std::shared_ptr<Col> rhs_col_, char op_, std::shared_ptr<Value> val_) :
+            col_name(std::move(col_name_)), val(std::move(val_)), rhs_col(std::move(rhs_col_)), op(op_) {}
 };
 
 struct BinaryExpr : public TreeNode {
@@ -359,6 +364,12 @@ struct SemValue {
     std::vector<std::shared_ptr<SelectStmt>> sv_select_stmts;
 
     SetKnobType sv_setKnobType;
+};
+
+struct SetTransactionIsolation : public TreeNode {
+    bool serializable;
+
+    SetTransactionIsolation(bool serializable_) : serializable(serializable_) {}
 };
 
 extern std::shared_ptr<ast::TreeNode> parse_tree;

@@ -1,6 +1,10 @@
 #include "transaction_manager.h"
 
+#include <algorithm>
+
+#include "execution/executor_common.h"
 #include "record/rm_file_handle.h"
+#include "record/rm_scan.h"
 #include "system/sm_manager.h"
 
 std::unordered_map<txn_id_t, Transaction *> TransactionManager::txn_map = {};
@@ -22,6 +26,7 @@ Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager
     }
     txn->set_state(TransactionState::GROWING);
     txn->set_start_ts(next_timestamp_++);
+    txn->set_serializable(default_serializable_);
 
     std::unique_lock<std::mutex> lock(latch_);
     txn_map[txn->get_transaction_id()] = txn;
@@ -32,6 +37,18 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
     (void)log_manager;
     if (txn == nullptr) {
         return;
+    }
+    timestamp_t commit_ts = ++last_commit_ts_;
+    txn->set_commit_ts(commit_ts);
+    {
+        std::lock_guard<std::mutex> lock(mvcc_latch_);
+        for (auto &[key, versions] : versions_) {
+            for (auto &version : versions) {
+                if (version.txn_id == txn->get_transaction_id() && version.commit_ts == INVALID_TS) {
+                    version.commit_ts = commit_ts;
+                }
+            }
+        }
     }
     ClearWriteSet(txn);
     txn->set_state(TransactionState::COMMITTED);
@@ -98,5 +115,240 @@ void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
         }
     }
     ClearWriteSet(txn);
+    remove_txn_metadata(txn->get_transaction_id());
     txn->set_state(TransactionState::ABORTED);
+}
+
+std::unique_ptr<RmRecord> TransactionManager::get_visible_record(const std::string &tab_name, const Rid &rid,
+                                                                 Context *context, bool *deleted) {
+    if (deleted != nullptr) {
+        *deleted = false;
+    }
+    Transaction *txn = context == nullptr ? nullptr : context->txn_;
+    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    auto it = versions_.find(VersionKey{tab_name, rid});
+    if (it != versions_.end()) {
+        for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
+            bool visible = false;
+            if (txn == nullptr) {
+                visible = vit->commit_ts != INVALID_TS;
+            } else if (vit->txn_id == txn->get_transaction_id()) {
+                visible = true;
+            } else {
+                visible = vit->commit_ts != INVALID_TS && vit->commit_ts <= txn->get_start_ts();
+            }
+            if (!visible) {
+                continue;
+            }
+            if (deleted != nullptr) {
+                *deleted = vit->deleted;
+            }
+            if (vit->deleted) {
+                return nullptr;
+            }
+            return std::make_unique<RmRecord>(*vit->record);
+        }
+        if (deleted != nullptr) {
+            *deleted = true;
+        }
+        return nullptr;
+    }
+    RmFileHandle *fh = sm_manager_->fhs_.at(tab_name).get();
+    if (!fh->is_record(rid)) {
+        if (deleted != nullptr) {
+            *deleted = true;
+        }
+        return nullptr;
+    }
+    return fh->get_record(rid, context);
+}
+
+bool TransactionManager::is_visible_record(const std::string &tab_name, const Rid &rid, Context *context) {
+    bool deleted = false;
+    auto rec = get_visible_record(tab_name, rid, context, &deleted);
+    return rec != nullptr && !deleted;
+}
+
+std::vector<Rid> TransactionManager::get_all_rids(const std::string &tab_name, Context *context) {
+    std::set<std::pair<int, int>> seen;
+    std::vector<Rid> result;
+    RmFileHandle *fh = sm_manager_->fhs_.at(tab_name).get();
+    for (RmScan scan(fh); !scan.is_end(); scan.next()) {
+        Rid rid = scan.rid();
+        if (is_visible_record(tab_name, rid, context)) {
+            seen.insert({rid.page_no, rid.slot_no});
+            result.push_back(rid);
+        }
+    }
+    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    for (auto &[key, versions] : versions_) {
+        if (key.tab_name != tab_name || seen.count({key.rid.page_no, key.rid.slot_no}) > 0) {
+            continue;
+        }
+        Transaction *txn = context == nullptr ? nullptr : context->txn_;
+        for (auto vit = versions.rbegin(); vit != versions.rend(); ++vit) {
+            bool visible = txn != nullptr && vit->txn_id == txn->get_transaction_id();
+            visible = visible || (vit->commit_ts != INVALID_TS &&
+                                  (txn == nullptr || vit->commit_ts <= txn->get_start_ts()));
+            if (visible) {
+                if (!vit->deleted) {
+                    seen.insert({key.rid.page_no, key.rid.slot_no});
+                    result.push_back(key.rid);
+                }
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+void TransactionManager::record_select_read(const std::string &tab_name, const std::vector<Condition> &conds,
+                                            const std::vector<ColMeta> &cols, const std::vector<Rid> &rids,
+                                            Context *context) {
+    Transaction *txn = context == nullptr ? nullptr : context->txn_;
+    if (txn == nullptr || !txn->is_serializable() || txn->get_state() == TransactionState::ABORTED) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    PredicateRead read;
+    read.txn_id = txn->get_transaction_id();
+    read.tab_name = tab_name;
+    read.conds = conds;
+    read.cols = cols;
+    for (auto &rid : rids) {
+        read.rids.insert({rid.page_no, rid.slot_no});
+    }
+    predicate_reads_.push_back(read);
+
+    for (auto &[key, versions] : versions_) {
+        if (key.tab_name != tab_name) {
+            continue;
+        }
+        for (auto &version : versions) {
+            if (version.txn_id == txn->get_transaction_id()) {
+                continue;
+            }
+            bool invisible = version.commit_ts == INVALID_TS || version.commit_ts > txn->get_start_ts();
+            if (!invisible || version.deleted) {
+                continue;
+            }
+            if (record_satisfies_conds(version.record.get(), cols, conds)) {
+                if (add_rw_dependency(txn->get_transaction_id(), version.txn_id)) {
+                    throw TransactionAbortException(txn->get_transaction_id(), AbortReason::SSI_CONFLICT);
+                }
+            }
+        }
+    }
+}
+
+bool TransactionManager::before_write(const std::string &tab_name, const Rid &rid, const RmRecord *old_rec,
+                                      const RmRecord *new_rec, bool is_insert, Context *context) {
+    Transaction *txn = context == nullptr ? nullptr : context->txn_;
+    if (txn == nullptr) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    auto it = versions_.find(VersionKey{tab_name, rid});
+    if (!is_insert && old_rec != nullptr && it == versions_.end()) {
+        VersionRecord base_version;
+        base_version.txn_id = INVALID_TXN_ID;
+        base_version.commit_ts = 0;
+        base_version.deleted = false;
+        base_version.record = std::make_shared<RmRecord>(*old_rec);
+        versions_[VersionKey{tab_name, rid}].push_back(std::move(base_version));
+        it = versions_.find(VersionKey{tab_name, rid});
+    }
+    if (!is_insert && it != versions_.end()) {
+        for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
+            if (vit->txn_id == txn->get_transaction_id()) {
+                break;
+            }
+            if (vit->commit_ts == INVALID_TS || vit->commit_ts > txn->get_start_ts()) {
+                throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
+            }
+            break;
+        }
+    }
+    if (!txn->is_serializable()) {
+        return true;
+    }
+    auto check_rec = [&](const RmRecord *rec) {
+        if (rec == nullptr) {
+            return;
+        }
+        for (auto &read : predicate_reads_) {
+            if (read.txn_id == txn->get_transaction_id() || read.tab_name != tab_name) {
+                continue;
+            }
+            bool same_rid = read.rids.count({rid.page_no, rid.slot_no}) > 0;
+            bool match_predicate = record_satisfies_conds(rec, read.cols, read.conds);
+            if ((same_rid || match_predicate) && add_rw_dependency(read.txn_id, txn->get_transaction_id())) {
+                throw TransactionAbortException(txn->get_transaction_id(), AbortReason::SSI_CONFLICT);
+            }
+        }
+    };
+    check_rec(old_rec);
+    check_rec(new_rec);
+    return true;
+}
+
+void TransactionManager::record_write(const std::string &tab_name, const Rid &rid, const RmRecord *rec, bool deleted,
+                                      Context *context) {
+    Transaction *txn = context == nullptr ? nullptr : context->txn_;
+    if (txn == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    VersionRecord version;
+    version.txn_id = txn->get_transaction_id();
+    version.commit_ts = INVALID_TS;
+    version.deleted = deleted;
+    version.record = rec == nullptr ? nullptr : std::make_shared<RmRecord>(*rec);
+    versions_[VersionKey{tab_name, rid}].push_back(std::move(version));
+}
+
+bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
+    if (reader == writer || reader == INVALID_TXN_ID || writer == INVALID_TXN_ID) {
+        return false;
+    }
+    auto reader_it = txn_map.find(reader);
+    auto writer_it = txn_map.find(writer);
+    if (reader_it == txn_map.end() || writer_it == txn_map.end()) {
+        return false;
+    }
+    Transaction *reader_txn = reader_it->second;
+    Transaction *writer_txn = writer_it->second;
+    if (reader_txn->get_state() == TransactionState::ABORTED ||
+        writer_txn->get_state() == TransactionState::ABORTED) {
+        return false;
+    }
+    writer_txn->rw_in().insert(reader);
+    reader_txn->rw_out().insert(writer);
+    return writer_txn->rw_out().count(reader) > 0 || reader_txn->rw_in().count(writer) > 0;
+}
+
+void TransactionManager::remove_txn_metadata(txn_id_t txn_id) {
+    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    for (auto it = predicate_reads_.begin(); it != predicate_reads_.end();) {
+        if (it->txn_id == txn_id) {
+            it = predicate_reads_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = versions_.begin(); it != versions_.end();) {
+        auto &versions = it->second;
+        versions.erase(std::remove_if(versions.begin(), versions.end(), [&](const VersionRecord &version) {
+            return version.txn_id == txn_id && version.commit_ts == INVALID_TS;
+        }), versions.end());
+        if (versions.empty()) {
+            it = versions_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto &[id, txn] : txn_map) {
+        txn->rw_in().erase(txn_id);
+        txn->rw_out().erase(txn_id);
+    }
 }
