@@ -10,9 +10,12 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <limits>
+
 #include "execution_defs.h"
 #include "execution_manager.h"
 #include "executor_abstract.h"
+#include "executor_common.h"
 #include "index/ix.h"
 #include "system/sm.h"
 
@@ -30,9 +33,38 @@ class IndexScanExecutor : public AbstractExecutor {
     IndexMeta index_meta_;                      // index scan涉及到的索引元数据
 
     Rid rid_;
-    std::unique_ptr<RecScan> scan_;
+    std::vector<Rid> matched_rids_;
+    size_t cursor_;
 
     SmManager *sm_manager_;
+
+    void fill_min(char *dest, const ColMeta &col) {
+        if (col.type == TYPE_INT) {
+            int v = std::numeric_limits<int>::min();
+            memcpy(dest, &v, sizeof(int));
+        } else if (col.type == TYPE_FLOAT) {
+            float v = -std::numeric_limits<float>::max();
+            memcpy(dest, &v, sizeof(float));
+        } else {
+            memset(dest, 0, col.len);
+        }
+    }
+
+    void fill_max(char *dest, const ColMeta &col) {
+        if (col.type == TYPE_INT) {
+            int v = std::numeric_limits<int>::max();
+            memcpy(dest, &v, sizeof(int));
+        } else if (col.type == TYPE_FLOAT) {
+            float v = std::numeric_limits<float>::max();
+            memcpy(dest, &v, sizeof(float));
+        } else {
+            memset(dest, 0x7f, col.len);
+        }
+    }
+
+    bool condition_on_col(const Condition &cond, const std::string &col_name) const {
+        return cond.is_rhs_val && cond.lhs_col.tab_name == tab_name_ && cond.lhs_col.col_name == col_name;
+    }
 
    public:
     IndexScanExecutor(SmManager *sm_manager, std::string tab_name, std::vector<Condition> conds, std::vector<std::string> index_col_names,
@@ -62,19 +94,127 @@ class IndexScanExecutor : public AbstractExecutor {
             }
         }
         fed_conds_ = conds_;
+        cursor_ = 0;
     }
 
     void beginTuple() override {
-        
+        matched_rids_.clear();
+        cursor_ = 0;
+
+        auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index_meta_.cols)).get();
+        std::vector<char> lower(index_meta_.col_tot_len);
+        std::vector<char> upper(index_meta_.col_tot_len);
+        int offset = 0;
+        bool has_lower = false;
+        bool has_upper = false;
+        bool lower_inclusive = true;
+        bool upper_inclusive = true;
+        bool usable_prefix = true;
+        bool fill_lower_tail_max = false;
+        bool fill_upper_tail_min = false;
+
+        for (auto &col : index_meta_.cols) {
+            const Condition *eq = nullptr;
+            const Condition *gt = nullptr;
+            const Condition *ge = nullptr;
+            const Condition *lt = nullptr;
+            const Condition *le = nullptr;
+            for (auto &cond : fed_conds_) {
+                if (!condition_on_col(cond, col.name)) {
+                    continue;
+                }
+                if (cond.op == OP_EQ) {
+                    eq = &cond;
+                } else if (cond.op == OP_GT) {
+                    gt = &cond;
+                } else if (cond.op == OP_GE) {
+                    ge = &cond;
+                } else if (cond.op == OP_LT) {
+                    lt = &cond;
+                } else if (cond.op == OP_LE) {
+                    le = &cond;
+                }
+            }
+
+            if (usable_prefix && eq != nullptr) {
+                memcpy(lower.data() + offset, eq->rhs_val.raw->data, col.len);
+                memcpy(upper.data() + offset, eq->rhs_val.raw->data, col.len);
+                has_lower = true;
+                has_upper = true;
+            } else if (usable_prefix && (gt != nullptr || ge != nullptr || lt != nullptr || le != nullptr)) {
+                auto lower_cond = ge != nullptr ? ge : gt;
+                auto upper_cond = le != nullptr ? le : lt;
+                if (lower_cond != nullptr) {
+                    memcpy(lower.data() + offset, lower_cond->rhs_val.raw->data, col.len);
+                    has_lower = true;
+                    lower_inclusive = lower_cond->op == OP_GE;
+                    fill_lower_tail_max = lower_cond->op == OP_GT;
+                } else {
+                    fill_min(lower.data() + offset, col);
+                }
+                if (upper_cond != nullptr) {
+                    memcpy(upper.data() + offset, upper_cond->rhs_val.raw->data, col.len);
+                    has_upper = true;
+                    upper_inclusive = upper_cond->op == OP_LE;
+                    fill_upper_tail_min = upper_cond->op == OP_LT;
+                } else {
+                    fill_max(upper.data() + offset, col);
+                }
+                usable_prefix = false;
+            } else {
+                if (fill_lower_tail_max) {
+                    fill_max(lower.data() + offset, col);
+                } else {
+                    fill_min(lower.data() + offset, col);
+                }
+                if (fill_upper_tail_min) {
+                    fill_min(upper.data() + offset, col);
+                } else {
+                    fill_max(upper.data() + offset, col);
+                }
+                usable_prefix = false;
+            }
+            offset += col.len;
+        }
+
+        matched_rids_ = ih->collect_rids(lower.data(), has_lower, lower_inclusive,
+                                         upper.data(), has_upper, upper_inclusive);
+        while (cursor_ < matched_rids_.size()) {
+            auto rec = fh_->get_record(matched_rids_[cursor_], context_);
+            if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
+                rid_ = matched_rids_[cursor_];
+                return;
+            }
+            cursor_++;
+        }
     }
 
     void nextTuple() override {
-        
+        if (cursor_ >= matched_rids_.size()) {
+            return;
+        }
+        cursor_++;
+        while (cursor_ < matched_rids_.size()) {
+            auto rec = fh_->get_record(matched_rids_[cursor_], context_);
+            if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
+                rid_ = matched_rids_[cursor_];
+                return;
+            }
+            cursor_++;
+        }
     }
 
     std::unique_ptr<RmRecord> Next() override {
-        return nullptr;
+        return fh_->get_record(rid_, context_);
     }
 
     Rid &rid() override { return rid_; }
+
+    bool is_end() const override { return cursor_ >= matched_rids_.size(); }
+
+    size_t tupleLen() const override { return len_; }
+
+    const std::vector<ColMeta> &cols() const override { return cols_; }
+
+    ColMeta get_col_offset(const TabCol &target) override { return *get_col(cols_, target); }
 };

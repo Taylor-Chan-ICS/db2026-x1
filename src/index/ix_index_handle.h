@@ -10,6 +10,10 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <map>
+#include <memory>
+#include <string>
+
 #include "ix_defs.h"
 #include "transaction/transaction.h"
 
@@ -163,11 +167,21 @@ class IxIndexHandle {
     friend class IxManager;
 
    private:
+    struct KeyComparator {
+        const IxFileHdr *file_hdr;
+
+        bool operator()(const std::string &lhs, const std::string &rhs) const {
+            return ix_compare(lhs.data(), rhs.data(), file_hdr->col_types_, file_hdr->col_lens_) < 0;
+        }
+    };
+
     DiskManager *disk_manager_;
     BufferPoolManager *buffer_pool_manager_;
     int fd_;                                    // 存储B+树的文件
     IxFileHdr* file_hdr_;                       // 存了root_page，但其初始化为2（第0页存FILE_HDR_PAGE，第1页存LEAF_HEADER_PAGE）
     std::mutex root_latch_;
+    std::unique_ptr<std::map<std::string, Rid, KeyComparator>> mem_index_;
+    mutable std::vector<std::map<std::string, Rid, KeyComparator>::const_iterator> scan_entries_;
 
    public:
     IxIndexHandle(DiskManager *disk_manager, BufferPoolManager *buffer_pool_manager, int fd);
@@ -201,9 +215,18 @@ class IxIndexHandle {
 
     Iid upper_bound(const char *key);
 
+    Iid range_end() const;
+
+    std::vector<Rid> collect_rids(const char *lower_key, bool has_lower, bool lower_inclusive,
+                                  const char *upper_key, bool has_upper, bool upper_inclusive) const;
+
     Iid leaf_end() const;
 
     Iid leaf_begin() const;
+
+    void clear_entries();
+
+    size_t memory_size() const { return mem_index_ == nullptr ? 0 : mem_index_->size(); }
 
    private:
     // 辅助函数

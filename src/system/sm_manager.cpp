@@ -17,6 +17,7 @@ See the Mulan PSL v2 for more details. */
 
 #include "index/ix.h"
 #include "record/rm.h"
+#include "record/rm_scan.h"
 #include "record_printer.h"
 
 /**
@@ -107,6 +108,7 @@ void SmManager::open_db(const std::string& db_name) {
         for (auto &index : entry.second.indexes) {
             std::string ix_name = ix_manager_->get_index_name(tab_name, index.cols);
             ihs_.emplace(ix_name, ix_manager_->open_index(tab_name, index.cols));
+            rebuild_index(tab_name, index);
         }
     }
 
@@ -259,6 +261,30 @@ void SmManager::drop_table(const std::string& tab_name, Context* context) {
     flush_meta();
 }
 
+void SmManager::show_index(const std::string& tab_name, Context* context) {
+    if (!db_.is_table(tab_name)) {
+        throw TableNotFoundError(tab_name);
+    }
+    TabMeta &tab = db_.get_table(tab_name);
+    std::fstream outfile;
+    outfile.open("output.txt", std::ios::out | std::ios::app);
+    for (auto &index : tab.indexes) {
+        std::string cols = "(";
+        for (int i = 0; i < index.col_num; ++i) {
+            if (i > 0) {
+                cols += ",";
+            }
+            cols += index.cols[i].name;
+        }
+        cols += ")";
+        std::string line = "| " + tab_name + " | unique | " + cols + " |\n";
+        memcpy(context->data_send_ + *(context->offset_), line.c_str(), line.size());
+        *(context->offset_) += line.size();
+        outfile << line;
+    }
+    outfile.close();
+}
+
 /**
  * @description: 创建索引
  * @param {string&} tab_name 表的名称
@@ -266,7 +292,39 @@ void SmManager::drop_table(const std::string& tab_name, Context* context) {
  * @param {Context*} context
  */
 void SmManager::create_index(const std::string& tab_name, const std::vector<std::string>& col_names, Context* context) {
-    
+    (void)context;
+    if (!db_.is_table(tab_name)) {
+        throw TableNotFoundError(tab_name);
+    }
+    TabMeta &tab = db_.get_table(tab_name);
+    if (tab.is_index(col_names)) {
+        throw IndexExistsError(tab_name, col_names);
+    }
+
+    IndexMeta index;
+    index.tab_name = tab_name;
+    index.col_tot_len = 0;
+    index.col_num = static_cast<int>(col_names.size());
+    for (auto &col_name : col_names) {
+        auto col = tab.get_col(col_name);
+        index.cols.push_back(*col);
+        index.col_tot_len += col->len;
+        col->index = true;
+    }
+
+    ix_manager_->create_index(tab_name, index.cols);
+    std::string ix_name = ix_manager_->get_index_name(tab_name, index.cols);
+    ihs_.emplace(ix_name, ix_manager_->open_index(tab_name, index.cols));
+    try {
+        rebuild_index(tab_name, index);
+    } catch (...) {
+        ix_manager_->close_index(ihs_.at(ix_name).get());
+        ihs_.erase(ix_name);
+        ix_manager_->destroy_index(tab_name, index.cols);
+        throw;
+    }
+    tab.indexes.push_back(index);
+    flush_meta();
 }
 
 /**
@@ -276,7 +334,33 @@ void SmManager::create_index(const std::string& tab_name, const std::vector<std:
  * @param {Context*} context
  */
 void SmManager::drop_index(const std::string& tab_name, const std::vector<std::string>& col_names, Context* context) {
-    
+    (void)context;
+    if (!db_.is_table(tab_name)) {
+        throw TableNotFoundError(tab_name);
+    }
+    TabMeta &tab = db_.get_table(tab_name);
+    auto index_it = tab.get_index_meta(col_names);
+    std::vector<ColMeta> index_cols = index_it->cols;
+    std::string ix_name = ix_manager_->get_index_name(tab_name, index_cols);
+    auto ih = ihs_.find(ix_name);
+    if (ih != ihs_.end()) {
+        ix_manager_->close_index(ih->second.get());
+        ihs_.erase(ih);
+    }
+    ix_manager_->destroy_index(tab_name, index_cols);
+    tab.indexes.erase(index_it);
+    for (auto &col_name : col_names) {
+        bool still_indexed = false;
+        for (auto &index : tab.indexes) {
+            for (auto &col : index.cols) {
+                if (col.name == col_name) {
+                    still_indexed = true;
+                }
+            }
+        }
+        tab.get_col(col_name)->index = still_indexed;
+    }
+    flush_meta();
 }
 
 /**
@@ -286,5 +370,31 @@ void SmManager::drop_index(const std::string& tab_name, const std::vector<std::s
  * @param {Context*} context
  */
 void SmManager::drop_index(const std::string& tab_name, const std::vector<ColMeta>& cols, Context* context) {
-    
+    std::vector<std::string> col_names;
+    for (auto &col : cols) {
+        col_names.push_back(col.name);
+    }
+    drop_index(tab_name, col_names, context);
+}
+
+std::vector<char> SmManager::make_index_key(const IndexMeta& index, const char* record_data) {
+    std::vector<char> key(index.col_tot_len);
+    int offset = 0;
+    for (auto &col : index.cols) {
+        memcpy(key.data() + offset, record_data + col.offset, col.len);
+        offset += col.len;
+    }
+    return key;
+}
+
+void SmManager::rebuild_index(const std::string& tab_name, const IndexMeta& index) {
+    auto ih = ihs_.at(ix_manager_->get_index_name(tab_name, index.cols)).get();
+    ih->clear_entries();
+    RmFileHandle *fh = fhs_.at(tab_name).get();
+    for (RmScan scan(fh); !scan.is_end(); scan.next()) {
+        Rid rid = scan.rid();
+        auto rec = fh->get_record(rid, nullptr);
+        auto key = make_index_key(index, rec->data);
+        ih->insert_entry(key.data(), rid, nullptr);
+    }
 }
