@@ -47,6 +47,8 @@ public:
     lsn_t prev_lsn_;           /* 浜嬪姟鍒涘缓鐨勫墠涓€鏉℃棩蹇楄褰曠殑lsn锛岀敤浜巙ndo */
 
     // 鎶婃棩蹇楄褰曞簭鍒楀寲鍒癲est涓?
+    virtual ~LogRecord() = default;
+
     virtual void serialize (char* dest) const {
         memcpy(dest + OFFSET_LOG_TYPE, &log_type_, sizeof(LogType));
         memcpy(dest + OFFSET_LSN, &lsn_, sizeof(lsn_t));
@@ -150,7 +152,9 @@ public:
         log_tid_ = INVALID_TXN_ID;
         prev_lsn_ = INVALID_LSN;
         table_name_ = nullptr;
+        table_name_size_ = 0;
     }
+    ~InsertLogRecord() override { delete[] table_name_; }
     InsertLogRecord(txn_id_t txn_id, RmRecord& insert_value, Rid& rid, std::string table_name)
         : InsertLogRecord() {
         log_tid_ = txn_id;
@@ -219,6 +223,7 @@ public:
         table_name_ = nullptr;
         table_name_size_ = 0;
     }
+    ~DeleteLogRecord() override { delete[] table_name_; }
     DeleteLogRecord(txn_id_t txn_id, RmRecord& delete_value, Rid& rid, std::string table_name) : DeleteLogRecord() {
         log_tid_ = txn_id;
         delete_value_ = delete_value;
@@ -273,6 +278,7 @@ public:
         table_name_ = nullptr;
         table_name_size_ = 0;
     }
+    ~UpdateLogRecord() override { delete[] table_name_; }
     UpdateLogRecord(txn_id_t txn_id, RmRecord& old_value, RmRecord& new_value, Rid& rid, std::string table_name)
         : UpdateLogRecord() {
         log_tid_ = txn_id;

@@ -330,7 +330,7 @@ int main(int argc, char **argv) {
             sm_manager->create_db(db_name);
         }
         // Open database
-        sm_manager->open_db(db_name);
+        sm_manager->open_db(db_name, false);
         ql_manager->set_recovery_manager(recovery.get());
 
         // recovery database
