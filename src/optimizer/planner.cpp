@@ -37,7 +37,7 @@ bool Planner::get_index_cols(std::string tab_name, std::vector<Condition> curr_c
             bool has_eq = false;
             bool has_range = false;
             for (auto &cond : curr_conds) {
-                if (!cond.is_rhs_val || cond.lhs_col.tab_name != tab_name || cond.lhs_col.col_name != col.name) {
+                if (!cond.is_rhs_val || cond.lhs_col.col_name != col.name) {
                     continue;
                 }
                 if (cond.op == OP_EQ) {
@@ -192,7 +192,16 @@ std::shared_ptr<Plan> Planner::make_one_rel(std::shared_ptr<Query> query)
         // int index_no = get_indexNo(tables[i], curr_conds);
         std::vector<std::string> index_col_names;
         std::string real_name = real_table_name(query, tables[i]);
-        bool index_exist = get_index_cols(real_name, curr_conds, index_col_names);
+        auto index_conds = curr_conds;
+        for (auto &cond : index_conds) {
+            if (cond.lhs_col.tab_name == tables[i]) {
+                cond.lhs_col.tab_name = real_name;
+            }
+            if (!cond.is_rhs_val && cond.rhs_col.tab_name == tables[i]) {
+                cond.rhs_col.tab_name = real_name;
+            }
+        }
+        bool index_exist = get_index_cols(real_name, index_conds, index_col_names);
         if (index_exist == false) {  // 该表没有索引
             index_col_names.clear();
             table_scan_executors[i] = 

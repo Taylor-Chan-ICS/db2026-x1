@@ -10,6 +10,7 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <algorithm>
 #include <limits>
 #include <set>
 
@@ -188,14 +189,17 @@ class IndexScanExecutor : public AbstractExecutor {
 
         matched_rids_ = ih->collect_rids(lower.data(), has_lower, lower_inclusive,
                                          upper.data(), has_upper, upper_inclusive);
-        auto visible_rids = txn_manager_->get_all_rids(real_tab_name_, context_);
-        std::set<std::pair<int, int>> known;
-        for (auto &rid : matched_rids_) {
-            known.insert({rid.page_no, rid.slot_no});
-        }
-        for (auto &rid : visible_rids) {
-            if (known.count({rid.page_no, rid.slot_no}) == 0) {
-                matched_rids_.push_back(rid);
+        std::sort(matched_rids_.begin(), matched_rids_.end(), [](const Rid &lhs, const Rid &rhs) {
+            if (lhs.page_no != rhs.page_no) {
+                return lhs.page_no < rhs.page_no;
+            }
+            return lhs.slot_no < rhs.slot_no;
+        });
+        while (cursor_ < matched_rids_.size()) {
+            auto rec = fh_->get_record(matched_rids_[cursor_], context_);
+            if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
+                rid_ = matched_rids_[cursor_];
+                return;
             }
         }
         std::vector<Rid> filtered;
