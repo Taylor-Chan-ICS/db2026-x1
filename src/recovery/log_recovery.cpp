@@ -26,27 +26,6 @@ std::string LogTableName(LogRecord* log_record) {
     }
 }
 
-void DeleteIndexes(SmManager* sm_manager, const std::string& tab_name, const RmRecord& rec, const Rid& rid) {
-    TabMeta& tab = sm_manager->db_.get_table(tab_name);
-    for (auto& index : tab.indexes) {
-        auto ih = sm_manager->ihs_.at(sm_manager->get_ix_manager()->get_index_name(tab_name, index.cols)).get();
-        auto key = SmManager::make_index_key(index, rec.data);
-        ih->delete_entry(key.data(), nullptr);
-    }
-}
-
-void InsertIndexes(SmManager* sm_manager, const std::string& tab_name, const RmRecord& rec, const Rid& rid) {
-    TabMeta& tab = sm_manager->db_.get_table(tab_name);
-    for (auto& index : tab.indexes) {
-        auto ih = sm_manager->ihs_.at(sm_manager->get_ix_manager()->get_index_name(tab_name, index.cols)).get();
-        auto key = SmManager::make_index_key(index, rec.data);
-        std::vector<Rid> existing;
-        if (!ih->get_value(key.data(), &existing, nullptr)) {
-            ih->insert_entry(key.data(), rid, nullptr);
-        }
-    }
-}
-
 }  // namespace
 
 int RecoveryManager::checkpoint_offset() {
@@ -162,15 +141,12 @@ void RecoveryManager::apply_redo(LogRecord* log_record) {
             ensure_page_exists(fh, record->rid_.page_no);
             if (!record_exists(fh, record->rid_)) {
                 fh->insert_record(record->rid_, record->insert_value_.data);
-                InsertIndexes(sm_manager_, tab_name, record->insert_value_, record->rid_);
             }
             break;
         }
         case LogType::DELETE: {
             auto* record = static_cast<DeleteLogRecord*>(log_record);
             if (record_exists(fh, record->rid_)) {
-                auto cur = fh->get_record(record->rid_, nullptr);
-                DeleteIndexes(sm_manager_, tab_name, *cur, record->rid_);
                 fh->delete_record(record->rid_, nullptr);
             }
             break;
@@ -179,10 +155,7 @@ void RecoveryManager::apply_redo(LogRecord* log_record) {
             auto* record = static_cast<UpdateLogRecord*>(log_record);
             ensure_page_exists(fh, record->rid_.page_no);
             if (record_exists(fh, record->rid_)) {
-                auto cur = fh->get_record(record->rid_, nullptr);
-                DeleteIndexes(sm_manager_, tab_name, *cur, record->rid_);
                 fh->update_record(record->rid_, record->new_value_.data, nullptr);
-                InsertIndexes(sm_manager_, tab_name, record->new_value_, record->rid_);
             }
             break;
         }
@@ -211,8 +184,6 @@ void RecoveryManager::apply_undo(LogRecord* log_record) {
         case LogType::INSERT: {
             auto* record = static_cast<InsertLogRecord*>(log_record);
             if (record_exists(fh, record->rid_)) {
-                auto cur = fh->get_record(record->rid_, nullptr);
-                DeleteIndexes(sm_manager_, tab_name, *cur, record->rid_);
                 fh->delete_record(record->rid_, nullptr);
             }
             break;
@@ -225,17 +196,13 @@ void RecoveryManager::apply_undo(LogRecord* log_record) {
             } else {
                 fh->update_record(record->rid_, record->delete_value_.data, nullptr);
             }
-            InsertIndexes(sm_manager_, tab_name, record->delete_value_, record->rid_);
             break;
         }
         case LogType::UPDATE: {
             auto* record = static_cast<UpdateLogRecord*>(log_record);
             ensure_page_exists(fh, record->rid_.page_no);
             if (record_exists(fh, record->rid_)) {
-                auto cur = fh->get_record(record->rid_, nullptr);
-                DeleteIndexes(sm_manager_, tab_name, *cur, record->rid_);
                 fh->update_record(record->rid_, record->old_value_.data, nullptr);
-                InsertIndexes(sm_manager_, tab_name, record->old_value_, record->rid_);
             }
             break;
         }

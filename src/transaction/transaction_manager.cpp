@@ -61,6 +61,7 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
         }
     }
     ClearWriteSet(txn);
+    remove_txn_metadata(txn->get_transaction_id());
     txn->set_state(TransactionState::COMMITTED);
 }
 
