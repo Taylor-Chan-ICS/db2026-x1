@@ -100,15 +100,20 @@ extern int yydebug;
     ORDER_BY = 301,                /* ORDER_BY  */
     ENABLE_NESTLOOP = 302,         /* ENABLE_NESTLOOP  */
     ENABLE_SORTMERGE = 303,        /* ENABLE_SORTMERGE  */
-    LEQ = 304,                     /* LEQ  */
-    NEQ = 305,                     /* NEQ  */
-    GEQ = 306,                     /* GEQ  */
-    T_EOF = 307,                   /* T_EOF  */
-    IDENTIFIER = 308,              /* IDENTIFIER  */
-    VALUE_STRING = 309,            /* VALUE_STRING  */
-    VALUE_INT = 310,               /* VALUE_INT  */
-    VALUE_FLOAT = 311,             /* VALUE_FLOAT  */
-    VALUE_BOOL = 312               /* VALUE_BOOL  */
+    TRANSACTION = 304,             /* TRANSACTION  */
+    ISOLATION = 305,               /* ISOLATION  */
+    LEVEL = 306,                   /* LEVEL  */
+    SNAPSHOT = 307,                /* SNAPSHOT  */
+    SERIALIZABLE = 308,            /* SERIALIZABLE  */
+    LEQ = 309,                     /* LEQ  */
+    NEQ = 310,                     /* NEQ  */
+    GEQ = 311,                     /* GEQ  */
+    T_EOF = 312,                   /* T_EOF  */
+    IDENTIFIER = 313,              /* IDENTIFIER  */
+    VALUE_STRING = 314,            /* VALUE_STRING  */
+    VALUE_INT = 315,               /* VALUE_INT  */
+    VALUE_FLOAT = 316,             /* VALUE_FLOAT  */
+    VALUE_BOOL = 317               /* VALUE_BOOL  */
   };
   typedef enum yytokentype yytoken_kind_t;
 #endif

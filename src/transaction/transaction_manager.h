@@ -11,6 +11,8 @@ See the Mulan PSL v2 for more details. */
 #pragma once
 
 #include <atomic>
+#include <map>
+#include <set>
 #include <unordered_map>
 #include <optional>
 #include <functional>
@@ -68,6 +70,26 @@ public:
     void set_concurrency_mode(ConcurrencyMode concurrency_mode) { concurrency_mode_ = concurrency_mode; }
 
     LockManager* get_lock_manager() { return lock_manager_; }
+
+    void set_default_serializable(bool serializable) { default_serializable_ = serializable; }
+
+    bool is_default_serializable() const { return default_serializable_; }
+
+    std::unique_ptr<RmRecord> get_visible_record(const std::string &tab_name, const Rid &rid,
+                                                 Context *context, bool *deleted = nullptr);
+
+    bool is_visible_record(const std::string &tab_name, const Rid &rid, Context *context);
+
+    std::vector<Rid> get_all_rids(const std::string &tab_name, Context *context);
+
+    void record_select_read(const std::string &tab_name, const std::vector<Condition> &conds,
+                            const std::vector<ColMeta> &cols, const std::vector<Rid> &rids, Context *context);
+
+    bool before_write(const std::string &tab_name, const Rid &rid, const RmRecord *old_rec,
+                      const RmRecord *new_rec, bool is_insert, Context *context);
+
+    void record_write(const std::string &tab_name, const Rid &rid, const RmRecord *rec, bool deleted,
+                      Context *context);
 
     /**
      * @description: 获取事务ID为txn_id的事务对象
@@ -149,4 +171,36 @@ private:
 
     std::atomic<timestamp_t> last_commit_ts_{0};    // 最后提交的时间戳,仅用于MVCC
     Watermark running_txns_{0};             // 存储所有正在运行事务的读取时间戳，以便于垃圾回收，仅用于MVCC
-};
+    bool default_serializable_ = false;
+
+    struct VersionKey {
+        std::string tab_name;
+        Rid rid;
+
+        bool operator<(const VersionKey &other) const {
+            return std::tie(tab_name, rid.page_no, rid.slot_no) <
+                   std::tie(other.tab_name, other.rid.page_no, other.rid.slot_no);
+        }
+    };
+
+    struct VersionRecord {
+        txn_id_t txn_id;
+        timestamp_t commit_ts;
+        bool deleted;
+        std::shared_ptr<RmRecord> record;
+    };
+
+    struct PredicateRead {
+        txn_id_t txn_id;
+        std::string tab_name;
+        std::vector<Condition> conds;
+        std::vector<ColMeta> cols;
+        std::set<std::pair<int, int>> rids;
+    };
+
+    std::mutex mvcc_latch_;
+    std::map<VersionKey, std::vector<VersionRecord>> versions_;
+    std::vector<PredicateRead> predicate_reads_;
+
+    bool add_rw_dependency(txn_id_t reader, txn_id_t writer);
+    void remove_txn_metadata(txn_id_t txn_id);};

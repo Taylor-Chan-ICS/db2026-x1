@@ -32,6 +32,7 @@ typedef enum PlanTag{
     T_CreateIndex,
     T_DropIndex,
     T_SetKnob,
+    T_SetIsolation,
     T_ExplainAnalyze,
     T_Insert,
     T_Update,
@@ -251,6 +252,16 @@ class SetKnobPlan : public Plan
         }
     ast::SetKnobType set_knob_type_;
     bool bool_value_;
+};
+
+class SetIsolationPlan : public Plan
+{
+    public:
+        explicit SetIsolationPlan(bool serializable) {
+            Plan::tag = T_SetIsolation;
+            serializable_ = serializable;
+        }
+    bool serializable_;
 };
 
 class ExplainAnalyzePlan : public Plan

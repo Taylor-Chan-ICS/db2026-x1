@@ -153,6 +153,9 @@ void QlManager::run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Co
             break;
         }
         }
+    } else if(auto x = std::dynamic_pointer_cast<SetIsolationPlan>(plan)) {
+        context->session_serializable_ = x->serializable_;
+        txn_mgr_->set_default_serializable(x->serializable_);
     }
 }
 

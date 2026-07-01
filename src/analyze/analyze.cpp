@@ -102,6 +102,19 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
             set_clause.lhs = {.tab_name = x->tab_name, .col_name = sv_set_clause->col_name};
             auto col = tab.get_col(set_clause.lhs.col_name);
             set_clause.rhs = convert_sv_value(sv_set_clause->val);
+            if (sv_set_clause->rhs_col != nullptr) {
+                set_clause.is_rhs_col = true;
+                set_clause.rhs_col = {.tab_name = sv_set_clause->rhs_col->tab_name,
+                                      .col_name = sv_set_clause->rhs_col->col_name};
+                std::vector<ColMeta> all_cols;
+                get_all_cols({x->tab_name}, all_cols);
+                set_clause.rhs_col = check_column(all_cols, set_clause.rhs_col);
+                auto rhs_col = tab.get_col(set_clause.rhs_col.col_name);
+                if (rhs_col->type != col->type) {
+                    throw IncompatibleTypeError(coltype2str(col->type), coltype2str(rhs_col->type));
+                }
+                set_clause.op = sv_set_clause->op;
+            }
             if (col->type == TYPE_FLOAT && set_clause.rhs.type == TYPE_INT) {
                 set_clause.rhs.set_float(static_cast<float>(set_clause.rhs.int_val));
             }
