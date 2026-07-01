@@ -58,7 +58,7 @@ class SmManager {
 
     void drop_db(const std::string& db_name);
 
-    void open_db(const std::string& db_name);
+    void open_db(const std::string& db_name, bool rebuild_indexes = true);
 
     void close_db();
 

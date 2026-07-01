@@ -12,6 +12,7 @@ See the Mulan PSL v2 for more details. */
 
 #include <algorithm>
 #include <limits>
+#include <set>
 
 #include "execution_defs.h"
 #include "execution_manager.h"
@@ -19,6 +20,7 @@ See the Mulan PSL v2 for more details. */
 #include "executor_common.h"
 #include "index/ix.h"
 #include "system/sm.h"
+#include "transaction/transaction_manager.h"
 
 class IndexScanExecutor : public AbstractExecutor {
    private:
@@ -39,6 +41,7 @@ class IndexScanExecutor : public AbstractExecutor {
     size_t cursor_;
 
     SmManager *sm_manager_;
+    TransactionManager *txn_manager_;
 
     void fill_min(char *dest, const ColMeta &col) {
         if (col.type == TYPE_INT) {
@@ -69,9 +72,10 @@ class IndexScanExecutor : public AbstractExecutor {
     }
 
    public:
-    IndexScanExecutor(SmManager *sm_manager, std::string tab_name, std::vector<Condition> conds, std::vector<std::string> index_col_names,
+    IndexScanExecutor(SmManager *sm_manager, TransactionManager *txn_manager, std::string tab_name, std::vector<Condition> conds, std::vector<std::string> index_col_names,
                     Context *context, std::string real_tab_name = "") {
         sm_manager_ = sm_manager;
+        txn_manager_ = txn_manager;
         context_ = context;
         tab_name_ = std::move(tab_name);
         real_tab_name_ = real_tab_name.empty() ? tab_name_ : std::move(real_tab_name);
@@ -197,27 +201,32 @@ class IndexScanExecutor : public AbstractExecutor {
                 rid_ = matched_rids_[cursor_];
                 return;
             }
-            cursor_++;
+        }
+        std::vector<Rid> filtered;
+        for (auto &candidate : matched_rids_) {
+            auto rec = txn_manager_->get_visible_record(real_tab_name_, candidate, context_);
+            if (rec != nullptr && record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
+                filtered.push_back(candidate);
+            }
+        }
+        matched_rids_ = std::move(filtered);
+        txn_manager_->record_select_read(real_tab_name_, fed_conds_, cols_, matched_rids_, context_);
+        if (!matched_rids_.empty()) {
+            rid_ = matched_rids_[0];
         }
     }
 
     void nextTuple() override {
-        if (cursor_ >= matched_rids_.size()) {
-            return;
-        }
-        cursor_++;
-        while (cursor_ < matched_rids_.size()) {
-            auto rec = fh_->get_record(matched_rids_[cursor_], context_);
-            if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
-                rid_ = matched_rids_[cursor_];
-                return;
-            }
+        if (cursor_ < matched_rids_.size()) {
             cursor_++;
+        }
+        if (cursor_ < matched_rids_.size()) {
+            rid_ = matched_rids_[cursor_];
         }
     }
 
     std::unique_ptr<RmRecord> Next() override {
-        return fh_->get_record(rid_, context_);
+        return txn_manager_->get_visible_record(real_tab_name_, rid_, context_);
     }
 
     Rid &rid() override { return rid_; }

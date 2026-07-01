@@ -13,7 +13,9 @@ See the Mulan PSL v2 for more details. */
 #include "execution_manager.h"
 #include "executor_abstract.h"
 #include "index/ix.h"
+#include "recovery/log_manager.h"
 #include "system/sm.h"
+#include "transaction/transaction_manager.h"
 
 class InsertExecutor : public AbstractExecutor {
    private:
@@ -23,10 +25,13 @@ class InsertExecutor : public AbstractExecutor {
     std::string tab_name_;          // 表名称
     Rid rid_;                       // 插入的位置，由于系统默认插入时不指定位置，因此当前rid_在插入后才赋值
     SmManager *sm_manager_;
+    TransactionManager *txn_manager_;
 
    public:
-    InsertExecutor(SmManager *sm_manager, const std::string &tab_name, std::vector<Value> values, Context *context) {
+    InsertExecutor(SmManager *sm_manager, TransactionManager *txn_manager, const std::string &tab_name,
+                   std::vector<Value> values, Context *context) {
         sm_manager_ = sm_manager;
+        txn_manager_ = txn_manager;
         tab_ = sm_manager_->db_.get_table(tab_name);
         values_ = values;
         tab_name_ = tab_name;
@@ -43,6 +48,9 @@ class InsertExecutor : public AbstractExecutor {
         for (size_t i = 0; i < values_.size(); i++) {
             auto &col = tab_.cols[i];
             auto &val = values_[i];
+            if (col.type == TYPE_FLOAT && val.type == TYPE_INT) {
+                val.set_float(static_cast<float>(val.int_val));
+            }
             if (col.type != val.type) {
                 throw IncompatibleTypeError(coltype2str(col.type), coltype2str(val.type));
             }
@@ -57,8 +65,13 @@ class InsertExecutor : public AbstractExecutor {
                 throw RMDBError("Duplicate key violates unique index");
             }
         }
+        txn_manager_->check_insert_write_conflict(tab_name_, &rec, context_);
         // Insert into record file
-        rid_ = fh_->insert_record(rec.data, context_);
+        rid_ = fh_->insert_record_with_log(rec.data, context_, tab_name_);
+        if (context_->txn_ != nullptr) {
+            context_->txn_->append_write_record(new WriteRecord(WType::INSERT_TUPLE, tab_name_, rid_));
+        }
+        txn_manager_->before_write(tab_name_, rid_, nullptr, &rec, true, context_);
         
         // Insert into index
         for(auto& index : tab_.indexes) {
@@ -66,6 +79,7 @@ class InsertExecutor : public AbstractExecutor {
             auto key = SmManager::make_index_key(index, rec.data);
             ih->insert_entry(key.data(), rid_, context_->txn_);
         }
+        txn_manager_->record_write(tab_name_, rid_, &rec, false, context_);
         return nullptr;
     }
     Rid &rid() override { return rid_; }

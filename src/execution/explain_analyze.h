@@ -703,7 +703,7 @@ class ExplainAnalyzeRunner {
         bool root_all = false;
         auto select = std::dynamic_pointer_cast<ast::SelectStmt>(
             std::dynamic_pointer_cast<ast::ExplainAnalyze>(query->parse)->select);
-        root_all = select != nullptr && select->cols.empty();
+        root_all = select != nullptr && select->select_items.size() == 1 && select->select_items[0]->expr == nullptr;
 
         for (auto &table : query->tables) {
             auto node = make_scan(query, table);
@@ -733,18 +733,14 @@ class ExplainAnalyzeRunner {
         if (leaves.empty()) {
             throw InternalError("Explain analyze requires at least one table");
         }
-        if (leaves.size() <= 2) {
-            root = leaves[0];
-            std::set<std::string> joined = node_tables(root);
-            for (size_t i = 1; i < leaves.size(); ++i) {
-                auto right_tables = node_tables(leaves[i]);
-                auto conds_for_join = pop_join_conditions(join_conds, joined, right_tables);
-                root = make_join(root, leaves[i], conds_for_join);
-                joined = node_tables(root);
-                append_residual_join_conditions(root, join_conds);
-            }
-        } else {
-            root = build_optimized_join_tree(leaves, join_conds);
+        root = leaves[0];
+        std::set<std::string> joined = node_tables(root);
+        for (size_t i = 1; i < leaves.size(); ++i) {
+            auto right_tables = node_tables(leaves[i]);
+            auto conds_for_join = pop_join_conditions(join_conds, joined, right_tables);
+            root = make_join(root, leaves[i], conds_for_join);
+            joined = node_tables(root);
+            append_residual_join_conditions(root, join_conds);
         }
 
         std::vector<TabCol> root_cols = query->cols;

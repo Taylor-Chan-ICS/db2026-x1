@@ -62,6 +62,7 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 "ROLLBACK" { return TXN_ROLLBACK; }
 "TABLES" { return TABLES; }
 "CREATE" { return CREATE; }
+"STATIC_CHECKPOINT" { return STATIC_CHECKPOINT; }
 "TABLE" { return TABLE; }
 "DROP" { return DROP; }
 "DESC" { return DESC; }
@@ -70,9 +71,24 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 "VALUES" { return VALUES; }
 "DELETE" { return DELETE; }
 "FROM" { return FROM; }
+"AS" { return AS; }
+"COUNT" { return COUNT; }
+"MAX" { return MAX; }
+"MIN" { return MIN; }
+"SUM" { return SUM; }
+"AVG" { return AVG; }
+"GROUP" { return GROUP; }
+"HAVING" { return HAVING; }
+"LIMIT" { return LIMIT; }
+"UNION" { return UNION; }
 "WHERE" { return WHERE; }
 "UPDATE" { return UPDATE; }
 "SET" { return SET; }
+"TRANSACTION" { return TRANSACTION; }
+"ISOLATION" { return ISOLATION; }
+"LEVEL" { return LEVEL; }
+"SNAPSHOT" { return SNAPSHOT; }
+"SERIALIZABLE" { return SERIALIZABLE; }
 "SELECT" { return SELECT; }
 "INT" { return INT; }
 "CHAR" { return CHAR; }
@@ -88,6 +104,7 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 "ORDER" { return ORDER; }
 "BY" {  return BY;  }
 "ASC" { return ASC; }
+"DESC" { return DESC; }
 "ENABLE_NESTLOOP" { return ENABLE_NESTLOOP; }
 "ENABLE_SORTMERGE" { return ENABLE_SORTMERGE; }
 "TRUE" { 

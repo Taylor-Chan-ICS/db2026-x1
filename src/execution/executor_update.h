@@ -13,7 +13,9 @@ See the Mulan PSL v2 for more details. */
 #include "execution_manager.h"
 #include "executor_abstract.h"
 #include "index/ix.h"
+#include "recovery/log_manager.h"
 #include "system/sm.h"
+#include "transaction/transaction_manager.h"
 
 class UpdateExecutor : public AbstractExecutor {
    private:
@@ -24,11 +26,13 @@ class UpdateExecutor : public AbstractExecutor {
     std::string tab_name_;
     std::vector<SetClause> set_clauses_;
     SmManager *sm_manager_;
+    TransactionManager *txn_manager_;
 
    public:
-    UpdateExecutor(SmManager *sm_manager, const std::string &tab_name, std::vector<SetClause> set_clauses,
+    UpdateExecutor(SmManager *sm_manager, TransactionManager *txn_manager, const std::string &tab_name, std::vector<SetClause> set_clauses,
                    std::vector<Condition> conds, std::vector<Rid> rids, Context *context) {
         sm_manager_ = sm_manager;
+        txn_manager_ = txn_manager;
         tab_name_ = tab_name;
         set_clauses_ = set_clauses;
         tab_ = sm_manager_->db_.get_table(tab_name);
@@ -39,13 +43,38 @@ class UpdateExecutor : public AbstractExecutor {
     }
     std::unique_ptr<RmRecord> Next() override {
         for (auto &rid : rids_) {
-            auto rec = fh_->get_record(rid, context_);
+            auto rec = txn_manager_->get_visible_record(tab_name_, rid, context_);
+            if (rec == nullptr) {
+                continue;
+            }
             auto new_rec = std::make_unique<RmRecord>(rec->size);
             memcpy(new_rec->data, rec->data, rec->size);
             for (auto &set_clause : set_clauses_) {
                 auto col = tab_.get_col(set_clause.lhs.col_name);
-                memcpy(new_rec->data + col->offset, set_clause.rhs.raw->data, col->len);
+                if (!set_clause.is_rhs_col) {
+                    memcpy(new_rec->data + col->offset, set_clause.rhs.raw->data, col->len);
+                    continue;
+                }
+                auto rhs_col = tab_.get_col(set_clause.rhs_col.col_name);
+                char *dst = new_rec->data + col->offset;
+                char *src = rec->data + rhs_col->offset;
+                if (col->type == TYPE_INT) {
+                    int lhs = *reinterpret_cast<int *>(src);
+                    int rhs = set_clause.rhs.type == TYPE_INT ? set_clause.rhs.int_val
+                                                              : static_cast<int>(set_clause.rhs.float_val);
+                    int result = set_clause.op == '-' ? lhs - rhs : lhs + rhs;
+                    memcpy(dst, &result, sizeof(int));
+                } else if (col->type == TYPE_FLOAT) {
+                    float lhs = *reinterpret_cast<float *>(src);
+                    float rhs = set_clause.rhs.type == TYPE_INT ? static_cast<float>(set_clause.rhs.int_val)
+                                                                : set_clause.rhs.float_val;
+                    float result = set_clause.op == '-' ? lhs - rhs : lhs + rhs;
+                    memcpy(dst, &result, sizeof(float));
+                } else {
+                    throw IncompatibleTypeError(coltype2str(col->type), coltype2str(col->type));
+                }
             }
+            txn_manager_->before_write(tab_name_, rid, rec.get(), new_rec.get(), false, context_);
 
             for (auto &index : tab_.indexes) {
                 auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
@@ -65,6 +94,14 @@ class UpdateExecutor : public AbstractExecutor {
                 ih->delete_entry(key.data(), context_->txn_);
             }
 
+            if (context_->txn_ != nullptr) {
+                context_->txn_->append_write_record(new WriteRecord(WType::UPDATE_TUPLE, tab_name_, rid, *rec));
+                UpdateLogRecord log_record(context_->txn_->get_transaction_id(), *rec, *new_rec, rid, tab_name_);
+                log_record.prev_lsn_ = context_->txn_->get_prev_lsn();
+                lsn_t lsn = context_->log_mgr_->add_log_to_buffer(&log_record);
+                context_->txn_->set_prev_lsn(lsn);
+                context_->log_mgr_->flush_log_to_disk();
+            }
             fh_->update_record(rid, new_rec->data, context_);
 
             for (auto &index : tab_.indexes) {
@@ -72,6 +109,7 @@ class UpdateExecutor : public AbstractExecutor {
                 auto key = SmManager::make_index_key(index, new_rec->data);
                 ih->insert_entry(key.data(), rid, context_->txn_);
             }
+            txn_manager_->record_write(tab_name_, rid, new_rec.get(), false, context_);
         }
         return nullptr;
     }

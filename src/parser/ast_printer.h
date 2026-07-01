@@ -45,7 +45,12 @@ private:
         std::cout << offset2string(offset) << "LIST\n";
         offset += 2;
         for (auto &val : vals) {
-            print_val(val.alias.empty() ? val.tab_name : val.tab_name + " " + val.alias, offset);
+            if (val.is_derived()) {
+                print_val("DERIVED " + val.alias, offset);
+                print_node(val.derived_union, offset + 2);
+            } else {
+                print_val(val.alias.empty() ? val.tab_name : val.tab_name + " " + val.alias, offset);
+            }
         }
     }
 
@@ -68,6 +73,17 @@ private:
                 {SV_OP_GE, ">="},
         };
         return m.at(op);
+    }
+
+    static std::string agg2str(AggType type) {
+        static std::map<AggType, std::string> m{
+                {AGG_COUNT, "COUNT"},
+                {AGG_MAX,   "MAX"},
+                {AGG_MIN,   "MIN"},
+                {AGG_SUM,   "SUM"},
+                {AGG_AVG,   "AVG"},
+        };
+        return m.at(type);
     }
 
     template<typename T>
@@ -120,6 +136,22 @@ private:
             std::cout << "COL\n";
             print_val(x->tab_name, offset);
             print_val(x->col_name, offset);
+        } else if (auto x = std::dynamic_pointer_cast<AggExpr>(node)) {
+            std::cout << "AGG_EXPR\n";
+            print_val(agg2str(x->type), offset);
+            if (x->is_star) {
+                print_val("*", offset);
+            } else {
+                print_node(x->col, offset);
+            }
+        } else if (auto x = std::dynamic_pointer_cast<SelectItem>(node)) {
+            std::cout << "SELECT_ITEM\n";
+            if (x->expr == nullptr) {
+                print_val("*", offset);
+            } else {
+                print_node(x->expr, offset);
+            }
+            print_val(x->alias, offset);
         } else if (auto x = std::dynamic_pointer_cast<TypeLen>(node)) {
             std::cout << "TYPE_LEN\n";
             print_val(type2str(x->type), offset);
@@ -157,9 +189,14 @@ private:
             print_node_list(x->conds, offset);
         } else if (auto x = std::dynamic_pointer_cast<SelectStmt>(node)) {
             std::cout << "SELECT\n";
-            print_node_list(x->cols, offset);
+            print_node_list(x->select_items, offset);
             print_val_list(x->tabs, offset);
             print_node_list(x->conds, offset);
+            print_node_list(x->group_by_cols, offset);
+            print_node_list(x->having_conds, offset);
+        } else if (auto x = std::dynamic_pointer_cast<UnionStmt>(node)) {
+            std::cout << "UNION\n";
+            print_node_list(x->branches, offset);
         } else if (auto x = std::dynamic_pointer_cast<ExplainAnalyze>(node)) {
             std::cout << "EXPLAIN_ANALYZE\n";
             print_node(x->select, offset);

@@ -11,6 +11,7 @@ See the Mulan PSL v2 for more details. */
 #include "planner.h"
 
 #include <memory>
+#include <set>
 
 #include "execution/executor_delete.h"
 #include "execution/executor_index_scan.h"
@@ -175,9 +176,6 @@ std::shared_ptr<Plan> Planner::physical_optimization(std::shared_ptr<Query> quer
     
     // 其他物理优化
 
-    // 处理orderby
-    plan = generate_sort_plan(query, std::move(plan)); 
-
     return plan;
 }
 
@@ -219,6 +217,34 @@ std::shared_ptr<Plan> Planner::make_one_rel(std::shared_ptr<Query> query)
         return table_scan_executors[0];
     }
     // 获取where条件
+    auto join_conds = std::move(query->conds);
+    std::shared_ptr<Plan> root = table_scan_executors[0];
+    std::set<std::string> joined_set{tables[0]};
+    for (size_t i = 1; i < tables.size(); ++i) {
+        std::vector<Condition> conds_for_join;
+        auto it = join_conds.begin();
+        while (it != join_conds.end()) {
+            bool lhs_joined = joined_set.count(it->lhs_col.tab_name) > 0;
+            bool rhs_joined = !it->is_rhs_val && joined_set.count(it->rhs_col.tab_name) > 0;
+            bool lhs_right = it->lhs_col.tab_name == tables[i];
+            bool rhs_right = !it->is_rhs_val && it->rhs_col.tab_name == tables[i];
+            if ((lhs_joined || rhs_joined) && (lhs_right || rhs_right)) {
+                conds_for_join.push_back(*it);
+                it = join_conds.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        root = std::make_shared<JoinPlan>(T_NestLoop, std::move(root), table_scan_executors[i], conds_for_join);
+        joined_set.insert(tables[i]);
+    }
+    if (!join_conds.empty()) {
+        if (auto join_root = std::dynamic_pointer_cast<JoinPlan>(root)) {
+            join_root->conds_.insert(join_root->conds_.end(), join_conds.begin(), join_conds.end());
+        }
+    }
+    return root;
+
     auto conds = std::move(query->conds);
     std::shared_ptr<Plan> table_join_executors;
     
@@ -318,35 +344,11 @@ std::shared_ptr<Plan> Planner::make_one_rel(std::shared_ptr<Query> query)
 
 std::shared_ptr<Plan> Planner::generate_sort_plan(std::shared_ptr<Query> query, std::shared_ptr<Plan> plan)
 {
-    auto x = std::dynamic_pointer_cast<ast::SelectStmt>(query->parse);
-    if(!x->has_sort) {
+    if(query->order_by.empty() && !query->has_limit) {
         return plan;
     }
-    std::vector<ColMeta> all_cols;
-    for (auto &sel_tab_name : query->tables) {
-        std::string real_name = real_table_name(query, sel_tab_name);
-        const auto &sel_tab_cols = sm_manager_->db_.get_table(real_name).cols;
-        for (auto col : sel_tab_cols) {
-            col.tab_name = sel_tab_name;
-            all_cols.push_back(col);
-        }
-    }
-    TabCol sel_col = {.tab_name = x->order->cols->tab_name, .col_name = x->order->cols->col_name};
-    if (sel_col.tab_name.empty()) {
-        for (auto &col : all_cols) {
-            if (col.name == sel_col.col_name) {
-                if (!sel_col.tab_name.empty()) {
-                    throw AmbiguousColumnError(sel_col.col_name);
-                }
-                sel_col.tab_name = col.tab_name;
-            }
-        }
-        if (sel_col.tab_name.empty()) {
-            throw ColumnNotFoundError(sel_col.col_name);
-        }
-    }
-    return std::make_shared<SortPlan>(T_Sort, std::move(plan), sel_col,
-                                    x->order->orderby_dir == ast::OrderBy_DESC);
+    return std::make_shared<SortPlan>(T_Sort, std::move(plan), query->order_by,
+                                      query->has_limit ? query->limit : -1);
 }
 
 
@@ -362,10 +364,30 @@ std::shared_ptr<Plan> Planner::generate_select_plan(std::shared_ptr<Query> query
     query = logical_optimization(std::move(query), context);
 
     //物理优化
+    if (query->has_union) {
+        std::vector<std::shared_ptr<Plan>> subplans;
+        for (auto &branch : query->union_branches) {
+            subplans.push_back(generate_select_plan(branch, context));
+        }
+        std::shared_ptr<Plan> plannerRoot = std::make_shared<UnionPlan>(T_Union, std::move(subplans),
+                                                                        query->union_output_cols,
+                                                                        query->union_alias);
+        plannerRoot = generate_sort_plan(query, std::move(plannerRoot));
+        return plannerRoot;
+    }
+
     auto sel_cols = query->cols;
     std::shared_ptr<Plan> plannerRoot = physical_optimization(query, context);
-    plannerRoot = std::make_shared<ProjectionPlan>(T_Projection, std::move(plannerRoot), 
-                                                        std::move(sel_cols));
+    if (query->has_aggregation || query->has_group_by || !query->aggregates.empty()) {
+        plannerRoot = std::make_shared<AggregatePlan>(T_Aggregate, std::move(plannerRoot),
+                                                      query->select_exprs, query->group_cols,
+                                                      query->aggregates, query->having_conds);
+        plannerRoot = generate_sort_plan(query, std::move(plannerRoot));
+    } else {
+        plannerRoot = generate_sort_plan(query, std::move(plannerRoot));
+        plannerRoot = std::make_shared<ProjectionPlan>(T_Projection, std::move(plannerRoot), 
+                                                            std::move(sel_cols));
+    }
 
     return plannerRoot;
 }
