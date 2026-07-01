@@ -16,6 +16,7 @@ See the Mulan PSL v2 for more details. */
 #include "optimizer/plan.h"
 #include "execution/executor_abstract.h"
 #include "execution/executor_nestedloop_join.h"
+#include "execution/executor_index_nestedloop_join.h"
 #include "execution/executor_projection.h"
 #include "execution/executor_seq_scan.h"
 #include "execution/executor_index_scan.h"
@@ -178,8 +179,17 @@ class Portal
         } else if(auto x = std::dynamic_pointer_cast<JoinPlan>(plan)) {
             std::unique_ptr<AbstractExecutor> left = convert_plan_executor(x->left_, context);
             std::unique_ptr<AbstractExecutor> right = convert_plan_executor(x->right_, context);
+            TabCol left_key;
+            ColMeta right_key;
+            std::string right_real_table;
+            std::vector<std::string> right_index_cols;
+            if (choose_index_join(x, left->cols(), right->cols(), left_key, right_key, right_real_table, right_index_cols)) {
+                return std::make_unique<IndexNestedLoopJoinExecutor>(sm_manager_, std::move(left), std::move(right),
+                                                                     x->conds_, left_key, right_key,
+                                                                     right_real_table, right_index_cols, context);
+            }
             std::unique_ptr<AbstractExecutor> join = std::make_unique<NestedLoopJoinExecutor>(
-                                std::move(left), 
+                                std::move(left),
                                 std::move(right), std::move(x->conds_));
             return join;
         } else if(auto x = std::dynamic_pointer_cast<SortPlan>(plan)) {
@@ -221,6 +231,67 @@ class Portal
             return cols;
         }
         return {};
+    }
+
+    std::shared_ptr<ScanPlan> find_single_scan(const std::shared_ptr<Plan> &plan) {
+        if (auto scan = std::dynamic_pointer_cast<ScanPlan>(plan)) {
+            return scan;
+        }
+        if (auto project = std::dynamic_pointer_cast<ProjectionPlan>(plan)) {
+            return find_single_scan(project->subplan_);
+        }
+        if (auto sort = std::dynamic_pointer_cast<SortPlan>(plan)) {
+            return find_single_scan(sort->subplan_);
+        }
+        return nullptr;
+    }
+
+    bool choose_index_join(const std::shared_ptr<JoinPlan> &join, const std::vector<ColMeta> &left_cols,
+                           const std::vector<ColMeta> &right_cols, TabCol &left_key, ColMeta &right_key,
+                           std::string &right_real_table, std::vector<std::string> &right_index_cols) {
+        auto right_scan = find_single_scan(join->right_);
+        if (right_scan == nullptr) {
+            return false;
+        }
+        for (auto &cond : join->conds_) {
+            if (cond.op != OP_EQ || cond.is_rhs_val) {
+                continue;
+            }
+            bool lhs_right = std::any_of(right_cols.begin(), right_cols.end(), [&](const ColMeta &col) {
+                return col.tab_name == cond.lhs_col.tab_name && col.name == cond.lhs_col.col_name;
+            });
+            bool rhs_right = std::any_of(right_cols.begin(), right_cols.end(), [&](const ColMeta &col) {
+                return col.tab_name == cond.rhs_col.tab_name && col.name == cond.rhs_col.col_name;
+            });
+            if (lhs_right == rhs_right) {
+                continue;
+            }
+            TabCol candidate_right = lhs_right ? cond.lhs_col : cond.rhs_col;
+            TabCol candidate_left = lhs_right ? cond.rhs_col : cond.lhs_col;
+            bool left_has_key = std::any_of(left_cols.begin(), left_cols.end(), [&](const ColMeta &col) {
+                return col.tab_name == candidate_left.tab_name && col.name == candidate_left.col_name;
+            });
+            if (!left_has_key) {
+                continue;
+            }
+            std::vector<std::string> index_cols{candidate_right.col_name};
+            auto &tab = sm_manager_->db_.get_table(right_scan->real_tab_name_);
+            if (!tab.is_index(index_cols)) {
+                continue;
+            }
+            auto it = std::find_if(right_cols.begin(), right_cols.end(), [&](const ColMeta &col) {
+                return col.tab_name == candidate_right.tab_name && col.name == candidate_right.col_name;
+            });
+            if (it == right_cols.end()) {
+                continue;
+            }
+            left_key = candidate_left;
+            right_key = *it;
+            right_real_table = right_scan->real_tab_name_;
+            right_index_cols = index_cols;
+            return true;
+        }
+        return false;
     }
 
 };
