@@ -1,0 +1,1 @@
+\\wsl.localhost\Ubuntu-20.04\root\db2026\rmdb
