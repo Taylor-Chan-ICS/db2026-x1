@@ -258,6 +258,17 @@ bool TransactionManager::before_write(const std::string &tab_name, const Rid &ri
         versions_[VersionKey{tab_name, rid}].push_back(std::move(base_version));
         it = versions_.find(VersionKey{tab_name, rid});
     }
+    if (is_insert && it != versions_.end()) {
+        for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
+            if (vit->txn_id == txn->get_transaction_id()) {
+                break;
+            }
+            if (vit->commit_ts == INVALID_TS || vit->commit_ts > txn->get_start_ts()) {
+                throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
+            }
+            break;
+        }
+    }
     if (!is_insert && it != versions_.end()) {
         for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
             if (vit->txn_id == txn->get_transaction_id()) {
@@ -299,10 +310,6 @@ void TransactionManager::check_insert_write_conflict(const std::string &tab_name
         return;
     }
     TabMeta &tab = sm_manager_->db_.get_table(tab_name);
-    if (tab.indexes.empty()) {
-        return;
-    }
-
     std::lock_guard<std::mutex> lock(mvcc_latch_);
     for (auto &[key, versions] : versions_) {
         if (key.tab_name != tab_name) {
@@ -316,11 +323,18 @@ void TransactionManager::check_insert_write_conflict(const std::string &tab_name
             if (!concurrent_or_newer) {
                 break;
             }
-            for (auto &index : tab.indexes) {
-                auto lhs_key = SmManager::make_index_key(index, rec->data);
-                auto rhs_key = SmManager::make_index_key(index, vit->record->data);
-                if (memcmp(lhs_key.data(), rhs_key.data(), index.col_tot_len) == 0) {
+            if (tab.indexes.empty()) {
+                if (vit->deleted && rec->size == vit->record->size &&
+                    memcmp(rec->data, vit->record->data, rec->size) == 0) {
                     throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
+                }
+            } else {
+                for (auto &index : tab.indexes) {
+                    auto lhs_key = SmManager::make_index_key(index, rec->data);
+                    auto rhs_key = SmManager::make_index_key(index, vit->record->data);
+                    if (memcmp(lhs_key.data(), rhs_key.data(), index.col_tot_len) == 0) {
+                        throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
+                    }
                 }
             }
             break;
