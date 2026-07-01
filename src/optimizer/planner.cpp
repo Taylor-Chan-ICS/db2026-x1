@@ -11,6 +11,7 @@ See the Mulan PSL v2 for more details. */
 #include "planner.h"
 
 #include <memory>
+#include <set>
 
 #include "execution/executor_delete.h"
 #include "execution/executor_index_scan.h"
@@ -207,6 +208,34 @@ std::shared_ptr<Plan> Planner::make_one_rel(std::shared_ptr<Query> query)
         return table_scan_executors[0];
     }
     // 获取where条件
+    auto join_conds = std::move(query->conds);
+    std::shared_ptr<Plan> root = table_scan_executors[0];
+    std::set<std::string> joined_set{tables[0]};
+    for (size_t i = 1; i < tables.size(); ++i) {
+        std::vector<Condition> conds_for_join;
+        auto it = join_conds.begin();
+        while (it != join_conds.end()) {
+            bool lhs_joined = joined_set.count(it->lhs_col.tab_name) > 0;
+            bool rhs_joined = !it->is_rhs_val && joined_set.count(it->rhs_col.tab_name) > 0;
+            bool lhs_right = it->lhs_col.tab_name == tables[i];
+            bool rhs_right = !it->is_rhs_val && it->rhs_col.tab_name == tables[i];
+            if ((lhs_joined || rhs_joined) && (lhs_right || rhs_right)) {
+                conds_for_join.push_back(*it);
+                it = join_conds.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        root = std::make_shared<JoinPlan>(T_NestLoop, std::move(root), table_scan_executors[i], conds_for_join);
+        joined_set.insert(tables[i]);
+    }
+    if (!join_conds.empty()) {
+        if (auto join_root = std::dynamic_pointer_cast<JoinPlan>(root)) {
+            join_root->conds_.insert(join_root->conds_.end(), join_conds.begin(), join_conds.end());
+        }
+    }
+    return root;
+
     auto conds = std::move(query->conds);
     std::shared_ptr<Plan> table_join_executors;
     
