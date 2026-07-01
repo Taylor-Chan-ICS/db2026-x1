@@ -535,7 +535,7 @@ class ExplainAnalyzeRunner {
         bool root_all = false;
         auto select = std::dynamic_pointer_cast<ast::SelectStmt>(
             std::dynamic_pointer_cast<ast::ExplainAnalyze>(query->parse)->select);
-        root_all = select != nullptr && select->cols.empty();
+        root_all = select != nullptr && select->select_items.size() == 1 && select->select_items[0]->expr == nullptr;
 
         for (auto &table : query->tables) {
             auto node = make_scan(query, table);

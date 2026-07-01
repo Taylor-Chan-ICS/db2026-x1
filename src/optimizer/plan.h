@@ -46,6 +46,7 @@ typedef enum PlanTag{
     T_NestLoop,
     T_SortMerge,    // sort merge join
     T_Sort,
+    T_Aggregate,
     T_Projection
 } PlanTag;
 
@@ -126,20 +127,44 @@ class ProjectionPlan : public Plan
         
 };
 
-class SortPlan : public Plan
+class AggregatePlan : public Plan
 {
     public:
-        SortPlan(PlanTag tag, std::shared_ptr<Plan> subplan, TabCol sel_col, bool is_desc)
+        AggregatePlan(PlanTag tag, std::shared_ptr<Plan> subplan,
+                      std::vector<SelectExprInfo> select_exprs,
+                      std::vector<TabCol> group_cols,
+                      std::vector<AggregateExprInfo> aggregates,
+                      std::vector<AggregateCondition> having_conds)
         {
             Plan::tag = tag;
             subplan_ = std::move(subplan);
-            sel_col_ = sel_col;
-            is_desc_ = is_desc;
+            select_exprs_ = std::move(select_exprs);
+            group_cols_ = std::move(group_cols);
+            aggregates_ = std::move(aggregates);
+            having_conds_ = std::move(having_conds);
+        }
+        ~AggregatePlan(){}
+        std::shared_ptr<Plan> subplan_;
+        std::vector<SelectExprInfo> select_exprs_;
+        std::vector<TabCol> group_cols_;
+        std::vector<AggregateExprInfo> aggregates_;
+        std::vector<AggregateCondition> having_conds_;
+};
+
+class SortPlan : public Plan
+{
+    public:
+        SortPlan(PlanTag tag, std::shared_ptr<Plan> subplan, std::vector<OrderByInfo> order_by, int limit)
+        {
+            Plan::tag = tag;
+            subplan_ = std::move(subplan);
+            order_by_ = std::move(order_by);
+            limit_ = limit;
         }
         ~SortPlan(){}
         std::shared_ptr<Plan> subplan_;
-        TabCol sel_col_;
-        bool is_desc_;
+        std::vector<OrderByInfo> order_by_;
+        int limit_;
         
 };
 

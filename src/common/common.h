@@ -28,6 +28,28 @@ struct TabCol {
     }
 };
 
+enum AggregateType {
+    AGG_COUNT,
+    AGG_MAX,
+    AGG_MIN,
+    AGG_SUM,
+    AGG_AVG
+};
+
+struct AggregateExprInfo {
+    AggregateType type;
+    TabCol col;
+    bool is_star = false;
+    std::string alias;
+};
+
+struct SelectExprInfo {
+    bool is_agg = false;
+    TabCol col;
+    AggregateExprInfo agg;
+    std::string output_name;
+};
+
 struct Value {
     ColType type;  // type of value
     union {
@@ -85,4 +107,23 @@ struct Condition {
 struct SetClause {
     TabCol lhs;
     Value rhs;
+};
+
+struct AggregateOperand {
+    bool is_value = false;
+    bool is_agg = false;
+    Value value;
+    TabCol col;
+    AggregateExprInfo agg;
+};
+
+struct AggregateCondition {
+    AggregateOperand lhs;
+    CompOp op;
+    AggregateOperand rhs;
+};
+
+struct OrderByInfo {
+    TabCol col;
+    bool is_desc = false;
 };

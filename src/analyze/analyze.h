@@ -29,6 +29,15 @@ class Query{
     std::vector<Condition> conds;
     // 投影列
     std::vector<TabCol> cols;
+    std::vector<SelectExprInfo> select_exprs;
+    std::vector<TabCol> group_cols;
+    std::vector<AggregateExprInfo> aggregates;
+    std::vector<AggregateCondition> having_conds;
+    std::vector<OrderByInfo> order_by;
+    bool has_aggregation = false;
+    bool has_group_by = false;
+    bool has_limit = false;
+    int limit = -1;
     // 表名
     std::vector<std::string> tables;
     std::map<std::string, std::string> alias_to_table;
@@ -59,6 +68,16 @@ private:
     void get_all_cols(const std::vector<std::string> &tab_names, std::vector<ColMeta> &all_cols);
     void get_clause(const std::vector<std::shared_ptr<ast::BinaryExpr>> &sv_conds, std::vector<Condition> &conds);
     void check_clause(const std::vector<std::string> &tab_names, std::vector<Condition> &conds);
+    SelectExprInfo convert_select_item(const std::shared_ptr<ast::SelectItem> &item,
+                                       const std::vector<ColMeta> &all_cols);
+    AggregateExprInfo convert_agg_expr(const std::shared_ptr<ast::AggExpr> &agg,
+                                       const std::vector<ColMeta> &all_cols,
+                                       const std::string &alias);
+    AggregateCondition convert_agg_condition(const std::shared_ptr<ast::BinaryExpr> &expr,
+                                             const std::vector<ColMeta> &all_cols);
+    AggregateOperand convert_agg_operand(const std::shared_ptr<ast::Expr> &expr,
+                                         const std::vector<ColMeta> &all_cols);
+    void check_no_aggregate(const std::vector<std::shared_ptr<ast::BinaryExpr>> &conds);
     Value convert_sv_value(const std::shared_ptr<ast::Value> &sv_val);
     CompOp convert_sv_comp_op(ast::SvCompOp op);
 };

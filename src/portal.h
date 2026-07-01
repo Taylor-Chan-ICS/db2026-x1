@@ -22,6 +22,7 @@ See the Mulan PSL v2 for more details. */
 #include "execution/executor_update.h"
 #include "execution/executor_insert.h"
 #include "execution/executor_delete.h"
+#include "execution/executor_aggregate.h"
 #include "execution/execution_sort.h"
 #include "common/common.h"
 
@@ -72,9 +73,9 @@ class Portal
             switch(x->tag) {
                 case T_select:
                 {
-                    std::shared_ptr<ProjectionPlan> p = std::dynamic_pointer_cast<ProjectionPlan>(x->subplan_);
-                    std::unique_ptr<AbstractExecutor> root= convert_plan_executor(p, context);
-                    return std::make_shared<PortalStmt>(PORTAL_ONE_SELECT, std::move(p->sel_cols_), std::move(root), plan);
+                    std::unique_ptr<AbstractExecutor> root= convert_plan_executor(x->subplan_, context);
+                    return std::make_shared<PortalStmt>(PORTAL_ONE_SELECT, output_cols_from_plan(x->subplan_),
+                                                        std::move(root), plan);
                 }
                     
                 case T_Update:
@@ -182,9 +183,30 @@ class Portal
             return join;
         } else if(auto x = std::dynamic_pointer_cast<SortPlan>(plan)) {
             return std::make_unique<SortExecutor>(convert_plan_executor(x->subplan_, context), 
-                                            x->sel_col_, x->is_desc_);
+                                            x->order_by_, x->limit_);
+        } else if(auto x = std::dynamic_pointer_cast<AggregatePlan>(plan)) {
+            return std::make_unique<AggregateExecutor>(convert_plan_executor(x->subplan_, context),
+                                                       x->select_exprs_, x->group_cols_,
+                                                       x->aggregates_, x->having_conds_);
         }
         return nullptr;
+    }
+
+    std::vector<TabCol> output_cols_from_plan(const std::shared_ptr<Plan> &plan) {
+        if (auto p = std::dynamic_pointer_cast<ProjectionPlan>(plan)) {
+            return p->sel_cols_;
+        }
+        if (auto a = std::dynamic_pointer_cast<AggregatePlan>(plan)) {
+            std::vector<TabCol> cols;
+            for (auto &expr : a->select_exprs_) {
+                cols.push_back({.tab_name = "", .col_name = expr.output_name});
+            }
+            return cols;
+        }
+        if (auto s = std::dynamic_pointer_cast<SortPlan>(plan)) {
+            return output_cols_from_plan(s->subplan_);
+        }
+        return {};
     }
 
 };
