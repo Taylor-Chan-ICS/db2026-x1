@@ -64,6 +64,7 @@ class InsertExecutor : public AbstractExecutor {
                 throw RMDBError("Duplicate key violates unique index");
             }
         }
+        txn_manager_->check_insert_write_conflict(tab_name_, &rec, context_);
         // Insert into record file
         rid_ = fh_->insert_record(rec.data, context_);
         if (context_->txn_ != nullptr) {
