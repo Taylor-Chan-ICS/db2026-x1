@@ -45,7 +45,12 @@ private:
         std::cout << offset2string(offset) << "LIST\n";
         offset += 2;
         for (auto &val : vals) {
-            print_val(val.alias.empty() ? val.tab_name : val.tab_name + " " + val.alias, offset);
+            if (val.is_derived()) {
+                print_val("DERIVED " + val.alias, offset);
+                print_node(val.derived_union, offset + 2);
+            } else {
+                print_val(val.alias.empty() ? val.tab_name : val.tab_name + " " + val.alias, offset);
+            }
         }
     }
 
@@ -189,6 +194,9 @@ private:
             print_node_list(x->conds, offset);
             print_node_list(x->group_by_cols, offset);
             print_node_list(x->having_conds, offset);
+        } else if (auto x = std::dynamic_pointer_cast<UnionStmt>(node)) {
+            std::cout << "UNION\n";
+            print_node_list(x->branches, offset);
         } else if (auto x = std::dynamic_pointer_cast<ExplainAnalyze>(node)) {
             std::cout << "EXPLAIN_ANALYZE\n";
             print_node(x->select, offset);

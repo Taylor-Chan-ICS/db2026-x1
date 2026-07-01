@@ -127,3 +127,9 @@ struct OrderByInfo {
     TabCol col;
     bool is_desc = false;
 };
+
+struct UnionOutputCol {
+    std::string name;
+    ColType type;
+    int len;
+};

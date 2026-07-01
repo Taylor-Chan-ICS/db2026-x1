@@ -21,7 +21,7 @@ using namespace ast;
 %define parse.error verbose
 
 // keywords
-%token SHOW TABLES CREATE TABLE DROP DESC INSERT INTO VALUES DELETE FROM AS COUNT MAX MIN SUM AVG GROUP HAVING LIMIT ASC ORDER BY
+%token SHOW TABLES CREATE TABLE DROP DESC INSERT INTO VALUES DELETE FROM AS COUNT MAX MIN SUM AVG GROUP HAVING LIMIT UNION ASC ORDER BY
 WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN ON EXPLAIN ANALYZE EXIT HELP TXN_BEGIN TXN_COMMIT TXN_ABORT TXN_ROLLBACK ORDER_BY ENABLE_NESTLOOP ENABLE_SORTMERGE
 // non-keywords
 %token LEQ NEQ GEQ T_EOF
@@ -33,7 +33,7 @@ WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN ON EXPLAIN ANALYZE EXIT HE
 %token <sv_bool> VALUE_BOOL
 
 // specify types for non-terminal symbol
-%type <sv_node> stmt dbStmt ddl dml txnStmt setStmt selectStmt
+%type <sv_node> stmt dbStmt ddl dml txnStmt setStmt selectStmt simpleSelectStmt
 %type <sv_field> field
 %type <sv_fields> fieldList
 %type <sv_type_len> type
@@ -58,6 +58,8 @@ WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN ON EXPLAIN ANALYZE EXIT HE
 %type <sv_orderbys> order_clauses opt_order_clause
 %type <sv_orderby_dir> opt_asc_desc
 %type <sv_setKnobType> set_knob_type
+%type <sv_union> union_stmt
+%type <sv_select_stmts> union_branches
 
 %%
 start:
@@ -168,18 +170,50 @@ dml:
     ;
 
 selectStmt:
+        simpleSelectStmt
+    |   SELECT select_list FROM '(' union_stmt ')' AS tbName optWhereClause opt_group_clause opt_having_clause opt_order_clause opt_limit_clause
+    {
+        TableRef ref{.tab_name = "", .alias = $8, .derived_union = $5};
+        $$ = std::make_shared<SelectStmt>($2, std::vector<TableRef>{ref}, $9, $10, $11, $12, $13, $13 >= 0);
+    }
+    |   SELECT select_list FROM '(' union_stmt ')' tbName optWhereClause opt_group_clause opt_having_clause opt_order_clause opt_limit_clause
+    {
+        TableRef ref{.tab_name = "", .alias = $7, .derived_union = $5};
+        $$ = std::make_shared<SelectStmt>($2, std::vector<TableRef>{ref}, $8, $9, $10, $11, $12, $12 >= 0);
+    }
+    |   EXPLAIN ANALYZE simpleSelectStmt
+    {
+        $$ = std::make_shared<ExplainAnalyze>(std::dynamic_pointer_cast<SelectStmt>($3));
+    }
+    ;
+
+simpleSelectStmt:
         SELECT select_list FROM tableList optWhereClause opt_group_clause opt_having_clause opt_order_clause opt_limit_clause
     {
         auto conds = $4.join_conds;
         conds.insert(conds.end(), $5.begin(), $5.end());
         $$ = std::make_shared<SelectStmt>($2, $4.tabs, conds, $6, $7, $8, $9, $9 >= 0);
     }
-    |   EXPLAIN ANALYZE SELECT select_list FROM tableList optWhereClause opt_group_clause opt_having_clause opt_order_clause opt_limit_clause
+    ;
+
+union_stmt:
+        union_branches
     {
-        auto conds = $6.join_conds;
-        conds.insert(conds.end(), $7.begin(), $7.end());
-        auto select = std::make_shared<SelectStmt>($4, $6.tabs, conds, $8, $9, $10, $11, $11 >= 0);
-        $$ = std::make_shared<ExplainAnalyze>(select);
+        $$ = std::make_shared<UnionStmt>($1);
+    }
+    ;
+
+union_branches:
+        simpleSelectStmt UNION simpleSelectStmt
+    {
+        $$ = std::vector<std::shared_ptr<SelectStmt>>{
+            std::dynamic_pointer_cast<SelectStmt>($1),
+            std::dynamic_pointer_cast<SelectStmt>($3)
+        };
+    }
+    |   union_branches UNION simpleSelectStmt
+    {
+        $$.push_back(std::dynamic_pointer_cast<SelectStmt>($3));
     }
     ;
 

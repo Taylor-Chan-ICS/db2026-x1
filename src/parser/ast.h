@@ -19,6 +19,8 @@ enum JoinType {
 namespace ast {
 
 struct BinaryExpr;
+struct SelectStmt;
+struct UnionStmt;
 
 enum SvType {
     SV_TYPE_INT, SV_TYPE_FLOAT, SV_TYPE_STRING, SV_TYPE_BOOL
@@ -129,11 +131,20 @@ struct DropIndex : public TreeNode {
             tab_name(std::move(tab_name_)), col_names(std::move(col_names_)) {}
 };
 
+struct UnionStmt : public TreeNode {
+    std::vector<std::shared_ptr<SelectStmt>> branches;
+
+    UnionStmt(std::vector<std::shared_ptr<SelectStmt>> branches_) :
+            branches(std::move(branches_)) {}
+};
+
 struct TableRef {
     std::string tab_name;
     std::string alias;
+    std::shared_ptr<UnionStmt> derived_union;
 
     std::string display_name() const { return alias.empty() ? tab_name : alias; }
+    bool is_derived() const { return derived_union != nullptr; }
 };
 
 struct TableList {
@@ -344,6 +355,8 @@ struct SemValue {
 
     std::shared_ptr<OrderBy> sv_orderby;
     std::vector<std::shared_ptr<OrderBy>> sv_orderbys;
+    std::shared_ptr<UnionStmt> sv_union;
+    std::vector<std::shared_ptr<SelectStmt>> sv_select_stmts;
 
     SetKnobType sv_setKnobType;
 };
