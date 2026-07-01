@@ -10,6 +10,7 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <algorithm>
 #include <limits>
 
 #include "execution_defs.h"
@@ -184,6 +185,12 @@ class IndexScanExecutor : public AbstractExecutor {
 
         matched_rids_ = ih->collect_rids(lower.data(), has_lower, lower_inclusive,
                                          upper.data(), has_upper, upper_inclusive);
+        std::sort(matched_rids_.begin(), matched_rids_.end(), [](const Rid &lhs, const Rid &rhs) {
+            if (lhs.page_no != rhs.page_no) {
+                return lhs.page_no < rhs.page_no;
+            }
+            return lhs.slot_no < rhs.slot_no;
+        });
         while (cursor_ < matched_rids_.size()) {
             auto rec = fh_->get_record(matched_rids_[cursor_], context_);
             if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
