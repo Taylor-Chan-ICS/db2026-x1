@@ -40,32 +40,36 @@ class UpdateExecutor : public AbstractExecutor {
     std::unique_ptr<RmRecord> Next() override {
         for (auto &rid : rids_) {
             auto rec = fh_->get_record(rid, context_);
+            auto new_rec = std::make_unique<RmRecord>(rec->size);
+            memcpy(new_rec->data, rec->data, rec->size);
+            for (auto &set_clause : set_clauses_) {
+                auto col = tab_.get_col(set_clause.lhs.col_name);
+                memcpy(new_rec->data + col->offset, set_clause.rhs.raw->data, col->len);
+            }
+
             for (auto &index : tab_.indexes) {
                 auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
-                std::vector<char> key(index.col_tot_len);
-                int offset = 0;
-                for (auto &col : index.cols) {
-                    memcpy(key.data() + offset, rec->data + col.offset, col.len);
-                    offset += col.len;
+                auto old_key = SmManager::make_index_key(index, rec->data);
+                auto new_key = SmManager::make_index_key(index, new_rec->data);
+                if (memcmp(old_key.data(), new_key.data(), index.col_tot_len) != 0) {
+                    std::vector<Rid> existing;
+                    if (ih->get_value(new_key.data(), &existing, context_->txn_)) {
+                        throw RMDBError("Duplicate key violates unique index");
+                    }
                 }
+            }
+
+            for (auto &index : tab_.indexes) {
+                auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
+                auto key = SmManager::make_index_key(index, rec->data);
                 ih->delete_entry(key.data(), context_->txn_);
             }
 
-            for (auto &set_clause : set_clauses_) {
-                auto col = tab_.get_col(set_clause.lhs.col_name);
-                memcpy(rec->data + col->offset, set_clause.rhs.raw->data, col->len);
-            }
-
-            fh_->update_record(rid, rec->data, context_);
+            fh_->update_record(rid, new_rec->data, context_);
 
             for (auto &index : tab_.indexes) {
                 auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
-                std::vector<char> key(index.col_tot_len);
-                int offset = 0;
-                for (auto &col : index.cols) {
-                    memcpy(key.data() + offset, rec->data + col.offset, col.len);
-                    offset += col.len;
-                }
+                auto key = SmManager::make_index_key(index, new_rec->data);
                 ih->insert_entry(key.data(), rid, context_->txn_);
             }
         }

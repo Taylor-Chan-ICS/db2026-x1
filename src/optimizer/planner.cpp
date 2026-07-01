@@ -24,19 +24,52 @@ See the Mulan PSL v2 for more details. */
 
 // 目前的索引匹配规则为：完全匹配索引字段，且全部为单点查询，不会自动调整where条件的顺序
 bool Planner::get_index_cols(std::string tab_name, std::vector<Condition> curr_conds, std::vector<std::string>& index_col_names) {
-    (void)tab_name;
-    (void)curr_conds;
     index_col_names.clear();
-    return false;
-#if 0
-    for(auto& cond: curr_conds) {
-        if(cond.is_rhs_val && cond.op == OP_EQ && cond.lhs_col.tab_name.compare(tab_name) == 0)
-            index_col_names.push_back(cond.lhs_col.col_name);
-    }
     TabMeta& tab = sm_manager_->db_.get_table(tab_name);
-    if(tab.is_index(index_col_names)) return true;
-    return false;
-#endif
+    size_t best_prefix = 0;
+    std::vector<std::string> best_cols;
+
+    for (auto &index : tab.indexes) {
+        size_t prefix = 0;
+        bool stopped = false;
+        for (auto &col : index.cols) {
+            bool has_eq = false;
+            bool has_range = false;
+            for (auto &cond : curr_conds) {
+                if (!cond.is_rhs_val || cond.lhs_col.tab_name != tab_name || cond.lhs_col.col_name != col.name) {
+                    continue;
+                }
+                if (cond.op == OP_EQ) {
+                    has_eq = true;
+                } else if (cond.op == OP_LT || cond.op == OP_LE || cond.op == OP_GT || cond.op == OP_GE) {
+                    has_range = true;
+                }
+            }
+            if (has_eq) {
+                prefix++;
+            } else if (has_range) {
+                prefix++;
+                stopped = true;
+            } else {
+                stopped = true;
+            }
+            if (stopped) {
+                break;
+            }
+        }
+        if (prefix > best_prefix) {
+            best_prefix = prefix;
+            best_cols.clear();
+            for (auto &col : index.cols) {
+                best_cols.push_back(col.name);
+            }
+        }
+    }
+    if (best_prefix == 0) {
+        return false;
+    }
+    index_col_names = std::move(best_cols);
+    return true;
 }
 
 /**
@@ -53,7 +86,8 @@ std::vector<Condition> pop_conds(std::vector<Condition> &conds, std::string tab_
     std::vector<Condition> solved_conds;
     auto it = conds.begin();
     while (it != conds.end()) {
-        if ((tab_names.compare(it->lhs_col.tab_name) == 0 && it->is_rhs_val) || (it->lhs_col.tab_name.compare(it->rhs_col.tab_name) == 0)) {
+        if ((tab_names.compare(it->lhs_col.tab_name) == 0 && it->is_rhs_val) ||
+            (!it->is_rhs_val && it->lhs_col.tab_name.compare(it->rhs_col.tab_name) == 0)) {
             solved_conds.emplace_back(std::move(*it));
             it = conds.erase(it);
         } else {

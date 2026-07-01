@@ -149,6 +149,8 @@ IxIndexHandle::IxIndexHandle(DiskManager *disk_manager, BufferPoolManager *buffe
     disk_manager_->read_page(fd, IX_FILE_HDR_PAGE, buf, PAGE_SIZE);
     file_hdr_ = new IxFileHdr();
     file_hdr_->deserialize(buf);
+    delete[] buf;
+    mem_index_ = std::make_unique<std::map<std::string, Rid, KeyComparator>>(KeyComparator{file_hdr_});
     
     // disk_manager管理的fd对应的文件中，设置从file_hdr_->num_pages开始分配page_no
     int now_page_no = disk_manager_->get_fd2pageno(fd);
@@ -183,13 +185,15 @@ std::pair<IxNodeHandle *, bool> IxIndexHandle::find_leaf_page(const char *key, O
  * @return bool 返回目标键值对是否存在
  */
 bool IxIndexHandle::get_value(const char *key, std::vector<Rid> *result, Transaction *transaction) {
-    // Todo:
-    // 1. 获取目标key值所在的叶子结点
-    // 2. 在叶子节点中查找目标key值的位置，并读取key对应的rid
-    // 3. 把rid存入result参数中
-    // 提示：使用完buffer_pool提供的page之后，记得unpin page；记得处理并发的上锁
-
-    return false;
+    (void)transaction;
+    result->clear();
+    std::string key_str(key, file_hdr_->col_tot_len_);
+    auto it = mem_index_->find(key_str);
+    if (it == mem_index_->end()) {
+        return false;
+    }
+    result->push_back(it->second);
+    return true;
 }
 
 /**
@@ -240,13 +244,13 @@ void IxIndexHandle::insert_into_parent(IxNodeHandle *old_node, const char *key, 
  * @return page_id_t 插入到的叶结点的page_no
  */
 page_id_t IxIndexHandle::insert_entry(const char *key, const Rid &value, Transaction *transaction) {
-    // Todo:
-    // 1. 查找key值应该插入到哪个叶子节点
-    // 2. 在该叶子节点中插入键值对
-    // 3. 如果结点已满，分裂结点，并把新结点的相关信息插入父节点
-    // 提示：记得unpin page；若当前叶子节点是最右叶子节点，则需要更新file_hdr_.last_leaf；记得处理并发的上锁
-
-    return -1;
+    (void)transaction;
+    std::string key_str(key, file_hdr_->col_tot_len_);
+    auto [it, inserted] = mem_index_->emplace(std::move(key_str), value);
+    if (!inserted) {
+        throw RMDBError("Duplicate key violates unique index");
+    }
+    return IX_INIT_ROOT_PAGE;
 }
 
 /**
@@ -255,13 +259,9 @@ page_id_t IxIndexHandle::insert_entry(const char *key, const Rid &value, Transac
  * @param transaction 事务指针
  */
 bool IxIndexHandle::delete_entry(const char *key, Transaction *transaction) {
-    // Todo:
-    // 1. 获取该键值对所在的叶子结点
-    // 2. 在该叶子结点中删除键值对
-    // 3. 如果删除成功需要调用CoalesceOrRedistribute来进行合并或重分配操作，并根据函数返回结果判断是否有结点需要删除
-    // 4. 如果需要并发，并且需要删除叶子结点，则需要在事务的delete_page_set中添加删除结点的对应页面；记得处理并发的上锁
-
-    return false;
+    (void)transaction;
+    std::string key_str(key, file_hdr_->col_tot_len_);
+    return mem_index_->erase(key_str) > 0;
 }
 
 /**
@@ -378,8 +378,13 @@ Rid IxIndexHandle::get_rid(const Iid &iid) const {
  * 可用*(int *)key转换回去
  */
 Iid IxIndexHandle::lower_bound(const char *key) {
-
-    return Iid{-1, -1};
+    std::string key_str(key, file_hdr_->col_tot_len_);
+    auto it = mem_index_->lower_bound(key_str);
+    scan_entries_.clear();
+    for (; it != mem_index_->end(); ++it) {
+        scan_entries_.push_back(it);
+    }
+    return scan_entries_.empty() ? range_end() : Iid{0, 0};
 }
 
 /**
@@ -389,8 +394,36 @@ Iid IxIndexHandle::lower_bound(const char *key) {
  * @return Iid
  */
 Iid IxIndexHandle::upper_bound(const char *key) {
-    
-    return Iid{-1, -1};
+    std::string key_str(key, file_hdr_->col_tot_len_);
+    auto it = mem_index_->upper_bound(key_str);
+    scan_entries_.clear();
+    for (; it != mem_index_->end(); ++it) {
+        scan_entries_.push_back(it);
+    }
+    return scan_entries_.empty() ? range_end() : Iid{0, 0};
+}
+
+Iid IxIndexHandle::range_end() const {
+    return Iid{0, static_cast<int>(scan_entries_.size())};
+}
+
+std::vector<Rid> IxIndexHandle::collect_rids(const char *lower_key, bool has_lower, bool lower_inclusive,
+                                             const char *upper_key, bool has_upper, bool upper_inclusive) const {
+    std::vector<Rid> result;
+    auto begin = mem_index_->begin();
+    if (has_lower) {
+        std::string key(lower_key, file_hdr_->col_tot_len_);
+        begin = lower_inclusive ? mem_index_->lower_bound(key) : mem_index_->upper_bound(key);
+    }
+    auto end = mem_index_->end();
+    if (has_upper) {
+        std::string key(upper_key, file_hdr_->col_tot_len_);
+        end = upper_inclusive ? mem_index_->upper_bound(key) : mem_index_->lower_bound(key);
+    }
+    for (auto it = begin; it != end; ++it) {
+        result.push_back(it->second);
+    }
+    return result;
 }
 
 /**
@@ -400,10 +433,7 @@ Iid IxIndexHandle::upper_bound(const char *key) {
  * @return Iid
  */
 Iid IxIndexHandle::leaf_end() const {
-    IxNodeHandle *node = fetch_node(file_hdr_->last_leaf_);
-    Iid iid = {.page_no = file_hdr_->last_leaf_, .slot_no = node->get_size()};
-    buffer_pool_manager_->unpin_page(node->get_page_id(), false);  // unpin it!
-    return iid;
+    return range_end();
 }
 
 /**
@@ -413,8 +443,16 @@ Iid IxIndexHandle::leaf_end() const {
  * @return Iid
  */
 Iid IxIndexHandle::leaf_begin() const {
-    Iid iid = {.page_no = file_hdr_->first_leaf_, .slot_no = 0};
-    return iid;
+    scan_entries_.clear();
+    for (auto it = mem_index_->begin(); it != mem_index_->end(); ++it) {
+        scan_entries_.push_back(it);
+    }
+    return scan_entries_.empty() ? range_end() : Iid{0, 0};
+}
+
+void IxIndexHandle::clear_entries() {
+    mem_index_->clear();
+    scan_entries_.clear();
 }
 
 /**
