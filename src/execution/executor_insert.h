@@ -13,6 +13,7 @@ See the Mulan PSL v2 for more details. */
 #include "execution_manager.h"
 #include "executor_abstract.h"
 #include "index/ix.h"
+#include "recovery/log_manager.h"
 #include "system/sm.h"
 #include "transaction/transaction_manager.h"
 
@@ -66,7 +67,7 @@ class InsertExecutor : public AbstractExecutor {
         }
         txn_manager_->check_insert_write_conflict(tab_name_, &rec, context_);
         // Insert into record file
-        rid_ = fh_->insert_record(rec.data, context_);
+        rid_ = fh_->insert_record_with_log(rec.data, context_, tab_name_);
         if (context_->txn_ != nullptr) {
             context_->txn_->append_write_record(new WriteRecord(WType::INSERT_TUPLE, tab_name_, rid_));
         }

@@ -19,14 +19,15 @@ See the Mulan PSL v2 for more details. */
 #include "rm_defs.h"
 
 class RmManager;
+class RecoveryManager;
 
-/* 对表数据文件中的页面进行封装 */
+/* 瀵硅〃鏁版嵁鏂囦欢涓殑椤甸潰杩涜灏佽 */
 struct RmPageHandle {
-    const RmFileHdr *file_hdr;  // 当前页面所在文件的文件头指针
-    Page *page;                 // 页面的实际数据，包括页面存储的数据、元信息等
-    RmPageHdr *page_hdr;        // page->data的第一部分，存储页面元信息，指针指向首地址，长度为sizeof(RmPageHdr)
-    char *bitmap;               // page->data的第二部分，存储页面的bitmap，指针指向首地址，长度为file_hdr->bitmap_size
-    char *slots;                // page->data的第三部分，存储表的记录，指针指向首地址，每个slot的长度为file_hdr->record_size
+    const RmFileHdr *file_hdr;  // 褰撳墠椤甸潰鎵€鍦ㄦ枃浠剁殑鏂囦欢澶存寚閽?
+    Page *page;                 // 椤甸潰鐨勫疄闄呮暟鎹紝鍖呮嫭椤甸潰瀛樺偍鐨勬暟鎹€佸厓淇℃伅绛?
+    RmPageHdr *page_hdr;        // page->data鐨勭涓€閮ㄥ垎锛屽瓨鍌ㄩ〉闈㈠厓淇℃伅锛屾寚閽堟寚鍚戦鍦板潃锛岄暱搴︿负sizeof(RmPageHdr)
+    char *bitmap;               // page->data鐨勭浜岄儴鍒嗭紝瀛樺偍椤甸潰鐨刡itmap锛屾寚閽堟寚鍚戦鍦板潃锛岄暱搴︿负file_hdr->bitmap_size
+    char *slots;                // page->data鐨勭涓夐儴鍒嗭紝瀛樺偍琛ㄧ殑璁板綍锛屾寚閽堟寚鍚戦鍦板潃锛屾瘡涓猻lot鐨勯暱搴︿负file_hdr->record_size
 
     RmPageHandle(const RmFileHdr *fhdr_, Page *page_) : file_hdr(fhdr_), page(page_) {
         page_hdr = reinterpret_cast<RmPageHdr *>(page->get_data() + page->OFFSET_PAGE_HDR);
@@ -34,41 +35,42 @@ struct RmPageHandle {
         slots = bitmap + file_hdr->bitmap_size;
     }
 
-    // 返回指定slot_no的slot存储收地址
+    // 杩斿洖鎸囧畾slot_no鐨剆lot瀛樺偍鏀跺湴鍧€
     char* get_slot(int slot_no) const {
-        return slots + slot_no * file_hdr->record_size;  // slots的首地址 + slot个数 * 每个slot的大小(每个record的大小)
+        return slots + slot_no * file_hdr->record_size;  // slots鐨勯鍦板潃 + slot涓暟 * 姣忎釜slot鐨勫ぇ灏?姣忎釜record鐨勫ぇ灏?
     }
 };
 
-/* 每个RmFileHandle对应一个表的数据文件，里面有多个page，每个page的数据封装在RmPageHandle中 */
-class RmFileHandle {      
-    friend class RmScan;    
+/* 姣忎釜RmFileHandle瀵瑰簲涓€涓〃鐨勬暟鎹枃浠讹紝閲岄潰鏈夊涓猵age锛屾瘡涓猵age鐨勬暟鎹皝瑁呭湪RmPageHandle涓?*/
+class RmFileHandle {
+    friend class RmScan;
     friend class RmManager;
+    friend class RecoveryManager;
 
    private:
     DiskManager *disk_manager_;
     BufferPoolManager *buffer_pool_manager_;
-    int fd_;        // 打开文件后产生的文件句柄
-    RmFileHdr file_hdr_;    // 文件头，维护当前表文件的元数据
+    int fd_;        // 鎵撳紑鏂囦欢鍚庝骇鐢熺殑鏂囦欢鍙ユ焺
+    RmFileHdr file_hdr_;    // 鏂囦欢澶达紝缁存姢褰撳墠琛ㄦ枃浠剁殑鍏冩暟鎹?
 
    public:
     RmFileHandle(DiskManager *disk_manager, BufferPoolManager *buffer_pool_manager, int fd)
         : disk_manager_(disk_manager), buffer_pool_manager_(buffer_pool_manager), fd_(fd) {
-        // 注意：这里从磁盘中读出文件描述符为fd的文件的file_hdr，读到内存中
-        // 这里实际就是初始化file_hdr，只不过是从磁盘中读出进行初始化
+        // 娉ㄦ剰锛氳繖閲屼粠纾佺洏涓鍑烘枃浠舵弿杩扮涓篺d鐨勬枃浠剁殑file_hdr锛岃鍒板唴瀛樹腑
+        // 杩欓噷瀹為檯灏辨槸鍒濆鍖杅ile_hdr锛屽彧涓嶈繃鏄粠纾佺洏涓鍑鸿繘琛屽垵濮嬪寲
         // init file_hdr_
         disk_manager_->read_page(fd, RM_FILE_HDR_PAGE, (char *)&file_hdr_, sizeof(file_hdr_));
-        // disk_manager管理的fd对应的文件中，设置从file_hdr_.num_pages开始分配page_no
+        // disk_manager绠＄悊鐨刦d瀵瑰簲鐨勬枃浠朵腑锛岃缃粠file_hdr_.num_pages寮€濮嬪垎閰峱age_no
         disk_manager_->set_fd2pageno(fd, file_hdr_.num_pages);
     }
 
     RmFileHdr get_file_hdr() { return file_hdr_; }
     int GetFd() { return fd_; }
 
-    /* 判断指定位置上是否已经存在一条记录，通过Bitmap来判断 */
+    /* 鍒ゆ柇鎸囧畾浣嶇疆涓婃槸鍚﹀凡缁忓瓨鍦ㄤ竴鏉¤褰曪紝閫氳繃Bitmap鏉ュ垽鏂?*/
     bool is_record(const Rid &rid) const {
         RmPageHandle page_handle = fetch_page_handle(rid.page_no);
-        bool exists = Bitmap::is_set(page_handle.bitmap, rid.slot_no);  // page的slot_no位置上是否有record
+        bool exists = Bitmap::is_set(page_handle.bitmap, rid.slot_no);  // page鐨剆lot_no浣嶇疆涓婃槸鍚︽湁record
         buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), false);
         return exists;
     }
@@ -76,6 +78,8 @@ class RmFileHandle {
     std::unique_ptr<RmRecord> get_record(const Rid &rid, Context *context) const;
 
     Rid insert_record(char *buf, Context *context);
+
+    Rid insert_record_with_log(char *buf, Context *context, const std::string &tab_name);
 
     void insert_record(const Rid &rid, char *buf);
 

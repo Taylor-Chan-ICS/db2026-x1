@@ -45,7 +45,7 @@ const char *help_info = "Supported SQL syntax:\n"
                    "selector:\n"
                    "  {* | column [, column ...]}\n";
 
-// 主要负责执行DDL语句
+// 涓昏璐熻矗鎵цDDL璇彞
 void QlManager::run_mutli_query(std::shared_ptr<Plan> plan, Context *context){
     if (auto x = std::dynamic_pointer_cast<DDLPlan>(plan)) {
         switch(x->tag) {
@@ -71,12 +71,12 @@ void QlManager::run_mutli_query(std::shared_ptr<Plan> plan, Context *context){
             }
             default:
                 throw InternalError("Unexpected field type");
-                break;  
+                break;
         }
     }
 }
 
-// 执行help; show tables; desc table; begin; commit; abort;语句
+// 鎵цhelp; show tables; desc table; begin; commit; abort;璇彞
 void QlManager::run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Context *context) {
     if (auto x = std::dynamic_pointer_cast<OtherPlan>(plan)) {
         switch(x->tag) {
@@ -103,34 +103,44 @@ void QlManager::run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Co
             }
             case T_Transaction_begin:
             {
-                // 显示开启一个事务
+                // 鏄剧ず寮€鍚竴涓簨鍔?
                 context->txn_->set_txn_mode(true);
                 break;
-            }  
+            }
             case T_Transaction_commit:
             {
                 context->txn_ = txn_mgr_->get_transaction(*txn_id);
                 txn_mgr_->commit(context->txn_, context->log_mgr_);
                 *txn_id = INVALID_TXN_ID;
                 break;
-            }    
+            }
             case T_Transaction_rollback:
             {
                 context->txn_ = txn_mgr_->get_transaction(*txn_id);
                 txn_mgr_->abort(context->txn_, context->log_mgr_);
                 *txn_id = INVALID_TXN_ID;
                 break;
-            }    
+            }
             case T_Transaction_abort:
             {
                 context->txn_ = txn_mgr_->get_transaction(*txn_id);
                 txn_mgr_->abort(context->txn_, context->log_mgr_);
                 *txn_id = INVALID_TXN_ID;
                 break;
-            }     
+            }
+            case T_StaticCheckpoint:
+            {
+                if (recovery_manager_ == nullptr) {
+                    throw InternalError("Recovery manager is not initialized");
+                }
+                txn_mgr_->abort_running_transactions(context->log_mgr_);
+                *txn_id = INVALID_TXN_ID;
+                recovery_manager_->create_static_checkpoint(context->log_mgr_);
+                break;
+            }
             default:
                 throw InternalError("Unexpected field type");
-                break;                        
+                break;
         }
 
     } else if(auto x = std::dynamic_pointer_cast<SetKnobPlan>(plan)) {
@@ -159,8 +169,8 @@ void QlManager::run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Co
     }
 }
 
-// 执行select语句，select语句的输出除了需要返回客户端外，还需要写入output.txt文件中
-void QlManager::select_from(std::unique_ptr<AbstractExecutor> executorTreeRoot, std::vector<TabCol> sel_cols, 
+// 鎵цselect璇彞锛宻elect璇彞鐨勮緭鍑洪櫎浜嗛渶瑕佽繑鍥炲鎴风澶栵紝杩橀渶瑕佸啓鍏utput.txt鏂囦欢涓?
+void QlManager::select_from(std::unique_ptr<AbstractExecutor> executorTreeRoot, std::vector<TabCol> sel_cols,
                             Context *context) {
     std::vector<std::string> captions;
     captions.reserve(std::max(executorTreeRoot->cols().size(), sel_cols.size()));
@@ -190,7 +200,7 @@ void QlManager::select_from(std::unique_ptr<AbstractExecutor> executorTreeRoot, 
 
     // Print records
     size_t num_rec = 0;
-    // 执行query_plan
+    // 鎵цquery_plan
     for (executorTreeRoot->beginTuple(); !executorTreeRoot->is_end(); executorTreeRoot->nextTuple()) {
         auto Tuple = executorTreeRoot->Next();
         std::vector<std::string> columns;
@@ -224,7 +234,7 @@ void QlManager::select_from(std::unique_ptr<AbstractExecutor> executorTreeRoot, 
     RecordPrinter::print_record_count(num_rec, context);
 }
 
-// 执行DML语句
+// 鎵цDML璇彞
 void QlManager::run_dml(std::unique_ptr<AbstractExecutor> exec){
     exec->Next();
 }

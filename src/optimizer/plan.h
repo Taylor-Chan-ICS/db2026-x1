@@ -31,6 +31,7 @@ typedef enum PlanTag{
     T_DropTable,
     T_CreateIndex,
     T_DropIndex,
+    T_StaticCheckpoint,
     T_SetKnob,
     T_SetIsolation,
     T_ExplainAnalyze,

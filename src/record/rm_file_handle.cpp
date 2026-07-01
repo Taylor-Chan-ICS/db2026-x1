@@ -41,6 +41,38 @@ Rid RmFileHandle::insert_record(char *buf, Context *context) {
     return rid;
 }
 
+Rid RmFileHandle::insert_record_with_log(char *buf, Context *context, const std::string &tab_name) {
+    RmPageHandle page_handle = create_page_handle();
+
+    int slot_no = Bitmap::first_bit(false, page_handle.bitmap, file_hdr_.num_records_per_page);
+    if (slot_no == file_hdr_.num_records_per_page) {
+        buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), false);
+        throw InternalError("RmFileHandle::insert_record_with_log failed to find free slot");
+    }
+
+    Rid rid{page_handle.page->get_page_id().page_no, slot_no};
+    if (context != nullptr && context->txn_ != nullptr && context->log_mgr_ != nullptr) {
+        RmRecord rec(file_hdr_.record_size, buf);
+        InsertLogRecord log_record(context->txn_->get_transaction_id(), rec, rid, tab_name);
+        log_record.prev_lsn_ = context->txn_->get_prev_lsn();
+        lsn_t lsn = context->log_mgr_->add_log_to_buffer(&log_record);
+        context->txn_->set_prev_lsn(lsn);
+        context->log_mgr_->flush_log_to_disk();
+    }
+
+    memcpy(page_handle.get_slot(slot_no), buf, file_hdr_.record_size);
+    Bitmap::set(page_handle.bitmap, slot_no);
+    page_handle.page_hdr->num_records++;
+
+    if (page_handle.page_hdr->num_records == file_hdr_.num_records_per_page) {
+        file_hdr_.first_free_page_no = page_handle.page_hdr->next_free_page_no;
+        page_handle.page_hdr->next_free_page_no = RM_NO_PAGE;
+    }
+
+    buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), true);
+    return rid;
+}
+
 void RmFileHandle::insert_record(const Rid &rid, char *buf) {
     if (rid.slot_no < 0 || rid.slot_no >= file_hdr_.num_records_per_page) {
         throw RecordNotFoundError(rid.page_no, rid.slot_no);

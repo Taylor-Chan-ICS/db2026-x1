@@ -15,6 +15,10 @@ See the Mulan PSL v2 for more details. */
 #include <signal.h>
 #include <unistd.h>
 #include <atomic>
+#include <algorithm>
+#include <cctype>
+#include <mutex>
+#include <shared_mutex>
 
 #include "errors.h"
 #include "optimizer/optimizer.h"
@@ -44,6 +48,7 @@ auto log_manager = std::make_unique<LogManager>(disk_manager.get());
 auto recovery = std::make_unique<RecoveryManager>(disk_manager.get(), buffer_pool_manager.get(), sm_manager.get());
 auto portal = std::make_unique<Portal>(sm_manager.get());
 auto analyze = std::make_unique<Analyze>(sm_manager.get());
+std::shared_mutex checkpoint_mutex;
 pthread_mutex_t *buffer_mutex;
 pthread_mutex_t *sockfd_mutex;
 
@@ -52,6 +57,13 @@ struct InitPortalTxnManager {
 } init_portal_txn_manager;
 
 static jmp_buf jmpbuf;
+bool IsStaticCheckpointSql(const char *sql) {
+    std::string s(sql);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+    s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); }), s.end());
+    return s == "createstatic_checkpoint;" || s == "createstatic_checkpoint";
+}
+
 void sigint_handler(int signo) {
     should_exit = true;
     log_manager->flush_log_to_disk();
@@ -123,6 +135,14 @@ void *client_handler(void *sock_fd) {
         // 开启事务，初始化系统所需的上下文信息（包括事务对象指针、锁管理器指针、日志管理器指针、存放结果的buffer、记录结果长度的变量）
         Context *context = new Context(lock_manager.get(), log_manager.get(), nullptr, data_send, &offset);
         context->session_serializable_ = session_serializable;
+        bool static_checkpoint_request = IsStaticCheckpointSql(data_recv);
+        std::unique_lock<std::shared_mutex> checkpoint_unique_lock(checkpoint_mutex, std::defer_lock);
+        std::shared_lock<std::shared_mutex> checkpoint_shared_lock(checkpoint_mutex, std::defer_lock);
+        if (static_checkpoint_request) {
+            checkpoint_unique_lock.lock();
+        } else {
+            checkpoint_shared_lock.lock();
+        }
         SetTransaction(&txn_id, context);
 
         // 用于判断是否已经调用了yy_delete_buffer来删除buf
@@ -311,6 +331,7 @@ int main(int argc, char **argv) {
         }
         // Open database
         sm_manager->open_db(db_name);
+        ql_manager->set_recovery_manager(recovery.get());
 
         // recovery database
         recovery->analyze();
