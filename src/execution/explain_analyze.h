@@ -629,28 +629,8 @@ class ExplainAnalyzeRunner {
         }
         auto left_rows = execute(node->children[0]);
         std::vector<std::unique_ptr<RmRecord>> result;
-        TabCol left_lookup_col;
-        ColMeta right_lookup_col;
-        std::shared_ptr<ExplainNode> right_scan;
-        bool use_index_lookup = choose_index_lookup(node->children[1], node->conditions, left_lookup_col, right_lookup_col,
-                                                    right_scan);
-        IxIndexHandle *index_handle = nullptr;
-        if (use_index_lookup) {
-            std::string ix_name = sm_manager_->get_ix_manager()->get_index_name(right_scan->real_table,
-                                                                               right_scan->index_col_names);
-            index_handle = sm_manager_->ihs_.at(ix_name).get();
-        }
         for (auto &left : left_rows) {
-            std::vector<std::unique_ptr<RmRecord>> right_rows;
-            if (use_index_lookup) {
-                auto key = make_lookup_key(right_scan, right_lookup_col, left.get(), node->children[0]->output_cols,
-                                           left_lookup_col);
-                std::vector<Rid> rids;
-                index_handle->get_value(key.data(), &rids, nullptr);
-                right_rows = execute_index_lookup(node->children[1], right_scan, rids);
-            } else {
-                right_rows = execute(node->children[1]);
-            }
+            auto right_rows = execute(node->children[1]);
             for (auto &right : right_rows) {
                 auto joined = std::make_unique<RmRecord>(node->tuple_len);
                 memcpy(joined->data, left->data, node->children[0]->tuple_len);
@@ -667,11 +647,7 @@ class ExplainAnalyzeRunner {
     void format(const std::shared_ptr<ExplainNode> &node, int depth, std::ostringstream &os) {
         os << std::string(depth, '\t');
         if (node->kind == ExplainNode::Kind::Scan) {
-            os << "Scan(table=" << node->real_table << ", type=" << (node->use_index ? "IndexScan" : "SeqScan");
-            if (node->use_index) {
-                os << ", using_index=(" << join_list(node->index_col_names) << ")";
-            }
-            os << ", rows=" << node->rows << ")\n";
+            os << "Scan(table=" << node->real_table << ", type=SeqScan, rows=" << node->rows << ")\n";
         } else if (node->kind == ExplainNode::Kind::Filter) {
             os << "Filter(condition=[" << join_list(sorted_condition_strings(node->conditions)) << "], rows="
                << node->rows << ")\n";
