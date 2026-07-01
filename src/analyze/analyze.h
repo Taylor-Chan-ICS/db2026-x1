@@ -12,6 +12,7 @@ See the Mulan PSL v2 for more details. */
 
 #include <cassert>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +31,9 @@ class Query{
     std::vector<TabCol> cols;
     // 表名
     std::vector<std::string> tables;
+    std::map<std::string, std::string> alias_to_table;
+    std::map<std::string, std::string> table_to_alias;
+    bool explain_analyze = false;
     // update 的set 值
     std::vector<SetClause> set_clauses;
     //insert 的values值
@@ -43,6 +47,7 @@ class Analyze
 {
 private:
     SmManager *sm_manager_;
+    std::shared_ptr<Query> current_query_;
 public:
     Analyze(SmManager *sm_manager) : sm_manager_(sm_manager){}
     ~Analyze(){}

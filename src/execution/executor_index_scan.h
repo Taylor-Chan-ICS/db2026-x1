@@ -22,6 +22,7 @@ See the Mulan PSL v2 for more details. */
 class IndexScanExecutor : public AbstractExecutor {
    private:
     std::string tab_name_;                      // 表名称
+    std::string real_tab_name_;
     TabMeta tab_;                               // 表的元数据
     std::vector<Condition> conds_;              // 扫描条件
     RmFileHandle *fh_;                          // 表的数据文件句柄
@@ -68,17 +69,21 @@ class IndexScanExecutor : public AbstractExecutor {
 
    public:
     IndexScanExecutor(SmManager *sm_manager, std::string tab_name, std::vector<Condition> conds, std::vector<std::string> index_col_names,
-                    Context *context) {
+                    Context *context, std::string real_tab_name = "") {
         sm_manager_ = sm_manager;
         context_ = context;
         tab_name_ = std::move(tab_name);
-        tab_ = sm_manager_->db_.get_table(tab_name_);
+        real_tab_name_ = real_tab_name.empty() ? tab_name_ : std::move(real_tab_name);
+        tab_ = sm_manager_->db_.get_table(real_tab_name_);
         conds_ = std::move(conds);
         // index_no_ = index_no;
         index_col_names_ = index_col_names; 
         index_meta_ = *(tab_.get_index_meta(index_col_names_));
-        fh_ = sm_manager_->fhs_.at(tab_name_).get();
+        fh_ = sm_manager_->fhs_.at(real_tab_name_).get();
         cols_ = tab_.cols;
+        for (auto &col : cols_) {
+            col.tab_name = tab_name_;
+        }
         len_ = cols_.back().offset + cols_.back().len;
         std::map<CompOp, CompOp> swap_op = {
             {OP_EQ, OP_EQ}, {OP_NE, OP_NE}, {OP_LT, OP_GT}, {OP_GT, OP_LT}, {OP_LE, OP_GE}, {OP_GE, OP_LE},
@@ -101,7 +106,7 @@ class IndexScanExecutor : public AbstractExecutor {
         matched_rids_.clear();
         cursor_ = 0;
 
-        auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index_meta_.cols)).get();
+        auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(real_tab_name_, index_meta_.cols)).get();
         std::vector<char> lower(index_meta_.col_tot_len);
         std::vector<char> upper(index_meta_.col_tot_len);
         int offset = 0;

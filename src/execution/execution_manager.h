@@ -44,4 +44,6 @@ class QlManager {
                         Context *context);
 
     void run_dml(std::unique_ptr<AbstractExecutor> exec);
+
+    void explain_analyze(std::shared_ptr<Plan> plan, Context *context);
 };

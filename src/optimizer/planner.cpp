@@ -72,6 +72,11 @@ bool Planner::get_index_cols(std::string tab_name, std::vector<Condition> curr_c
     return true;
 }
 
+static std::string real_table_name(const std::shared_ptr<Query> &query, const std::string &display_name) {
+    auto it = query->alias_to_table.find(display_name);
+    return it == query->alias_to_table.end() ? display_name : it->second;
+}
+
 /**
  * @brief 表算子条件谓词生成
  *
@@ -188,14 +193,15 @@ std::shared_ptr<Plan> Planner::make_one_rel(std::shared_ptr<Query> query)
         auto curr_conds = pop_conds(query->conds, tables[i]);
         // int index_no = get_indexNo(tables[i], curr_conds);
         std::vector<std::string> index_col_names;
-        bool index_exist = get_index_cols(tables[i], curr_conds, index_col_names);
+        std::string real_name = real_table_name(query, tables[i]);
+        bool index_exist = get_index_cols(real_name, curr_conds, index_col_names);
         if (index_exist == false) {  // 该表没有索引
             index_col_names.clear();
             table_scan_executors[i] = 
-                std::make_shared<ScanPlan>(T_SeqScan, sm_manager_, tables[i], curr_conds, index_col_names);
+                std::make_shared<ScanPlan>(T_SeqScan, sm_manager_, tables[i], curr_conds, index_col_names, real_name);
         } else {  // 存在索引
             table_scan_executors[i] =
-                std::make_shared<ScanPlan>(T_IndexScan, sm_manager_, tables[i], curr_conds, index_col_names);
+                std::make_shared<ScanPlan>(T_IndexScan, sm_manager_, tables[i], curr_conds, index_col_names, real_name);
         }
     }
     // 只有一个表，不需要join。

@@ -83,4 +83,5 @@ class SmManager {
     void rebuild_index(const std::string& tab_name, const IndexMeta& index);
 
     static std::vector<char> make_index_key(const IndexMeta& index, const char* record_data);
+
 };

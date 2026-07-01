@@ -19,6 +19,8 @@ See the Mulan PSL v2 for more details. */
 
 #include "parser/parser.h"
 
+class Query;
+
 typedef enum PlanTag{
     T_Invalid = 1,
     T_Help,
@@ -30,6 +32,7 @@ typedef enum PlanTag{
     T_CreateIndex,
     T_DropIndex,
     T_SetKnob,
+    T_ExplainAnalyze,
     T_Insert,
     T_Update,
     T_Delete,
@@ -57,13 +60,18 @@ public:
 class ScanPlan : public Plan
 {
     public:
-        ScanPlan(PlanTag tag, SmManager *sm_manager, std::string tab_name, std::vector<Condition> conds, std::vector<std::string> index_col_names)
+        ScanPlan(PlanTag tag, SmManager *sm_manager, std::string tab_name, std::vector<Condition> conds,
+                 std::vector<std::string> index_col_names, std::string real_tab_name = "")
         {
             Plan::tag = tag;
             tab_name_ = std::move(tab_name);
+            real_tab_name_ = real_tab_name.empty() ? tab_name_ : std::move(real_tab_name);
             conds_ = std::move(conds);
-            TabMeta &tab = sm_manager->db_.get_table(tab_name_);
+            TabMeta &tab = sm_manager->db_.get_table(real_tab_name_);
             cols_ = tab.cols;
+            for (auto &col : cols_) {
+                col.tab_name = tab_name_;
+            }
             len_ = cols_.back().offset + cols_.back().len;
             fed_conds_ = conds_;
             index_col_names_ = index_col_names;
@@ -72,6 +80,7 @@ class ScanPlan : public Plan
         ~ScanPlan(){}
         // 以下变量同ScanExecutor中的变量
         std::string tab_name_;                     
+        std::string real_tab_name_;
         std::vector<ColMeta> cols_;                
         std::vector<Condition> conds_;             
         size_t len_;                               
@@ -198,6 +207,16 @@ class SetKnobPlan : public Plan
         }
     ast::SetKnobType set_knob_type_;
     bool bool_value_;
+};
+
+class ExplainAnalyzePlan : public Plan
+{
+    public:
+        explicit ExplainAnalyzePlan(std::shared_ptr<Query> query) {
+            Plan::tag = T_ExplainAnalyze;
+            query_ = std::move(query);
+        }
+        std::shared_ptr<Query> query_;
 };
 
 class plannerInfo{
