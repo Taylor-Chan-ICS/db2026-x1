@@ -140,6 +140,20 @@ class ExplainAnalyzeRunner {
         return true;
     }
 
+    void reset_rows(const std::shared_ptr<ExplainNode> &node) {
+        node->rows = 0;
+        for (auto &child : node->children) {
+            reset_rows(child);
+        }
+    }
+
+    size_t estimate_node_rows(const std::shared_ptr<ExplainNode> &node) {
+        auto rows = execute(node);
+        auto count = rows.size();
+        reset_rows(node);
+        return count;
+    }
+
     std::shared_ptr<ExplainNode> make_scan(const std::shared_ptr<Query> &query, const std::string &table) {
         auto node = std::make_shared<ExplainNode>();
         node->kind = ExplainNode::Kind::Scan;
@@ -283,15 +297,28 @@ class ExplainAnalyzeRunner {
             leaves.push_back(node);
         }
 
-        std::shared_ptr<ExplainNode> root = leaves[0];
+        std::vector<size_t> estimated_rows(leaves.size(), 0);
+        for (size_t i = 0; i < leaves.size(); ++i) {
+            estimated_rows[i] = estimate_node_rows(leaves[i]);
+        }
+
+        size_t root_idx = 0;
+        for (size_t i = 1; i < leaves.size(); ++i) {
+            if (estimated_rows[i] < estimated_rows[root_idx] ||
+                (estimated_rows[i] == estimated_rows[root_idx] && *node_tables(leaves[i]).begin() < *node_tables(leaves[root_idx]).begin())) {
+                root_idx = i;
+            }
+        }
+
+        std::shared_ptr<ExplainNode> root = leaves[root_idx];
         std::vector<bool> used(leaves.size(), false);
-        used[0] = true;
+        used[root_idx] = true;
         std::set<std::string> joined = node_tables(root);
 
         for (size_t joined_count = 1; joined_count < leaves.size(); ++joined_count) {
             size_t best_idx = leaves.size();
             size_t best_cond_count = 0;
-            for (size_t i = 1; i < leaves.size(); ++i) {
+            for (size_t i = 0; i < leaves.size(); ++i) {
                 if (used[i]) {
                     continue;
                 }
@@ -302,7 +329,17 @@ class ExplainAnalyzeRunner {
                         cond_count++;
                     }
                 }
-                if (best_idx == leaves.size() || cond_count > best_cond_count) {
+
+                bool candidate_connected = cond_count > 0;
+                bool best_connected = best_cond_count > 0;
+                bool better = best_idx == leaves.size() || (candidate_connected && !best_connected) ||
+                              (candidate_connected == best_connected && cond_count > best_cond_count) ||
+                              (candidate_connected == best_connected && cond_count == best_cond_count &&
+                               estimated_rows[i] < estimated_rows[best_idx]) ||
+                              (candidate_connected == best_connected && cond_count == best_cond_count &&
+                               estimated_rows[i] == estimated_rows[best_idx] &&
+                               *candidate_tables.begin() < *node_tables(leaves[best_idx]).begin());
+                if (better) {
                     best_idx = i;
                     best_cond_count = cond_count;
                 }
