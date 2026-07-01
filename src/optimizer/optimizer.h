@@ -32,7 +32,9 @@ class Optimizer {
         {}
     
     std::shared_ptr<Plan> plan_query(std::shared_ptr<Query> query, Context *context) {
-        if (auto x = std::dynamic_pointer_cast<ast::Help>(query->parse)) {
+        if (auto x = std::dynamic_pointer_cast<ast::ExplainAnalyze>(query->parse)) {
+            return std::make_shared<ExplainAnalyzePlan>(query);
+        } else if (auto x = std::dynamic_pointer_cast<ast::Help>(query->parse)) {
             // help;
             return std::make_shared<OtherPlan>(T_Help, std::string());
         } else if (auto x = std::dynamic_pointer_cast<ast::ShowTables>(query->parse)) {

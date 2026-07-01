@@ -22,7 +22,7 @@ using namespace ast;
 
 // keywords
 %token SHOW TABLES CREATE TABLE DROP DESC INSERT INTO VALUES DELETE FROM ASC ORDER BY
-WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN EXIT HELP TXN_BEGIN TXN_COMMIT TXN_ABORT TXN_ROLLBACK ORDER_BY ENABLE_NESTLOOP ENABLE_SORTMERGE
+WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN ON EXPLAIN ANALYZE EXIT HELP TXN_BEGIN TXN_COMMIT TXN_ABORT TXN_ROLLBACK ORDER_BY ENABLE_NESTLOOP ENABLE_SORTMERGE
 // non-keywords
 %token LEQ NEQ GEQ T_EOF
 
@@ -33,7 +33,7 @@ WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN EXIT HELP TXN_BEGIN TXN_CO
 %token <sv_bool> VALUE_BOOL
 
 // specify types for non-terminal symbol
-%type <sv_node> stmt dbStmt ddl dml txnStmt setStmt
+%type <sv_node> stmt dbStmt ddl dml txnStmt setStmt selectStmt
 %type <sv_field> field
 %type <sv_fields> fieldList
 %type <sv_type_len> type
@@ -42,7 +42,9 @@ WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN EXIT HELP TXN_BEGIN TXN_CO
 %type <sv_val> value
 %type <sv_vals> valueList
 %type <sv_str> tbName colName
-%type <sv_strs> tableList colNameList
+%type <sv_strs> colNameList
+%type <sv_table_ref> tableRef
+%type <sv_table_list> tableList
 %type <sv_col> col
 %type <sv_cols> colList selector
 %type <sv_set_clause> setClause
@@ -158,9 +160,22 @@ dml:
     {
         $$ = std::make_shared<UpdateStmt>($2, $4, $5);
     }
-    |   SELECT selector FROM tableList optWhereClause opt_order_clause
+    |   selectStmt
+    ;
+
+selectStmt:
+        SELECT selector FROM tableList optWhereClause opt_order_clause
     {
-        $$ = std::make_shared<SelectStmt>($2, $4, $5, $6);
+        auto conds = $4.join_conds;
+        conds.insert(conds.end(), $5.begin(), $5.end());
+        $$ = std::make_shared<SelectStmt>($2, $4.tabs, conds, $6);
+    }
+    |   EXPLAIN ANALYZE SELECT selector FROM tableList optWhereClause opt_order_clause
+    {
+        auto conds = $6.join_conds;
+        conds.insert(conds.end(), $7.begin(), $7.end());
+        auto select = std::make_shared<SelectStmt>($4, $6.tabs, conds, $8);
+        $$ = std::make_shared<ExplainAnalyze>(select);
     }
     ;
 
@@ -351,17 +366,33 @@ selector:
     ;
 
 tableList:
+        tableRef
+    {
+        $$.tabs = std::vector<TableRef>{$1};
+    }
+    |   tableList ',' tableRef
+    {
+        $$.tabs.push_back($3);
+    }
+    |   tableList JOIN tableRef ON condition
+    {
+        $$.tabs.push_back($3);
+        $$.join_conds.push_back($5);
+    }
+    |   tableList JOIN tableRef
+    {
+        $$.tabs.push_back($3);
+    }
+    ;
+
+tableRef:
         tbName
     {
-        $$ = std::vector<std::string>{$1};
+        $$ = {.tab_name = $1, .alias = ""};
     }
-    |   tableList ',' tbName
+    |   tbName IDENTIFIER
     {
-        $$.push_back($3);
-    }
-    |   tableList JOIN tbName
-    {
-        $$.push_back($3);
+        $$ = {.tab_name = $1, .alias = $2};
     }
     ;
 

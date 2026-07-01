@@ -18,6 +18,8 @@ enum JoinType {
 };
 namespace ast {
 
+struct BinaryExpr;
+
 enum SvType {
     SV_TYPE_INT, SV_TYPE_FLOAT, SV_TYPE_STRING, SV_TYPE_BOOL
 };
@@ -117,6 +119,18 @@ struct DropIndex : public TreeNode {
 
     DropIndex(std::string tab_name_, std::vector<std::string> col_names_) :
             tab_name(std::move(tab_name_)), col_names(std::move(col_names_)) {}
+};
+
+struct TableRef {
+    std::string tab_name;
+    std::string alias;
+
+    std::string display_name() const { return alias.empty() ? tab_name : alias; }
+};
+
+struct TableList {
+    std::vector<TableRef> tabs;
+    std::vector<std::shared_ptr<BinaryExpr>> join_conds;
 };
 
 struct Expr : public TreeNode {
@@ -222,7 +236,7 @@ struct JoinExpr : public TreeNode {
 
 struct SelectStmt : public TreeNode {
     std::vector<std::shared_ptr<Col>> cols;
-    std::vector<std::string> tabs;
+    std::vector<TableRef> tabs;
     std::vector<std::shared_ptr<BinaryExpr>> conds;
     std::vector<std::shared_ptr<JoinExpr>> jointree;
 
@@ -232,13 +246,19 @@ struct SelectStmt : public TreeNode {
 
 
     SelectStmt(std::vector<std::shared_ptr<Col>> cols_,
-               std::vector<std::string> tabs_,
+               std::vector<TableRef> tabs_,
                std::vector<std::shared_ptr<BinaryExpr>> conds_,
                std::shared_ptr<OrderBy> order_) :
             cols(std::move(cols_)), tabs(std::move(tabs_)), conds(std::move(conds_)), 
             order(std::move(order_)) {
                 has_sort = (bool)order;
             }
+};
+
+struct ExplainAnalyze : public TreeNode {
+    std::shared_ptr<SelectStmt> select;
+
+    ExplainAnalyze(std::shared_ptr<SelectStmt> select_) : select(std::move(select_)) {}
 };
 
 // set enable_nestloop
@@ -258,6 +278,8 @@ struct SemValue {
     bool sv_bool;
     OrderByDir sv_orderby_dir;
     std::vector<std::string> sv_strs;
+    TableRef sv_table_ref;
+    TableList sv_table_list;
 
     std::shared_ptr<TreeNode> sv_node;
 

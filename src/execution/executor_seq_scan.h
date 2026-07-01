@@ -33,13 +33,18 @@ class SeqScanExecutor : public AbstractExecutor {
     SmManager *sm_manager_;
 
    public:
-    SeqScanExecutor(SmManager *sm_manager, std::string tab_name, std::vector<Condition> conds, Context *context) {
+    SeqScanExecutor(SmManager *sm_manager, std::string tab_name, std::vector<Condition> conds, Context *context,
+                    std::string real_tab_name = "") {
         sm_manager_ = sm_manager;
         tab_name_ = std::move(tab_name);
+        std::string real_name = real_tab_name.empty() ? tab_name_ : std::move(real_tab_name);
         conds_ = std::move(conds);
-        TabMeta &tab = sm_manager_->db_.get_table(tab_name_);
-        fh_ = sm_manager_->fhs_.at(tab_name_).get();
+        TabMeta &tab = sm_manager_->db_.get_table(real_name);
+        fh_ = sm_manager_->fhs_.at(real_name).get();
         cols_ = tab.cols;
+        for (auto &col : cols_) {
+            col.tab_name = tab_name_;
+        }
         len_ = cols_.back().offset + cols_.back().len;
 
         context_ = context;

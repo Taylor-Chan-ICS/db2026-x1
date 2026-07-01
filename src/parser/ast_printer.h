@@ -41,6 +41,14 @@ private:
         }
     }
 
+    static void print_val_list(const std::vector<TableRef> &vals, int offset) {
+        std::cout << offset2string(offset) << "LIST\n";
+        offset += 2;
+        for (auto &val : vals) {
+            print_val(val.alias.empty() ? val.tab_name : val.tab_name + " " + val.alias, offset);
+        }
+    }
+
     static std::string type2str(SvType type) {
         static std::map<SvType, std::string> m{
                 {SV_TYPE_INT,    "INT"},
@@ -152,6 +160,9 @@ private:
             print_node_list(x->cols, offset);
             print_val_list(x->tabs, offset);
             print_node_list(x->conds, offset);
+        } else if (auto x = std::dynamic_pointer_cast<ExplainAnalyze>(node)) {
+            std::cout << "EXPLAIN_ANALYZE\n";
+            print_node(x->select, offset);
         } else if (auto x = std::dynamic_pointer_cast<TxnBegin>(node)) {
             std::cout << "BEGIN\n";
         } else if (auto x = std::dynamic_pointer_cast<TxnCommit>(node)) {

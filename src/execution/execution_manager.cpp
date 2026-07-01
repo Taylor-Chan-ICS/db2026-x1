@@ -17,6 +17,7 @@ See the Mulan PSL v2 for more details. */
 #include "executor_projection.h"
 #include "executor_seq_scan.h"
 #include "executor_update.h"
+#include "explain_analyze.h"
 #include "index/ix.h"
 #include "record_printer.h"
 
@@ -214,4 +215,20 @@ void QlManager::select_from(std::unique_ptr<AbstractExecutor> executorTreeRoot, 
 // 执行DML语句
 void QlManager::run_dml(std::unique_ptr<AbstractExecutor> exec){
     exec->Next();
+}
+
+void QlManager::explain_analyze(std::shared_ptr<Plan> plan, Context *context) {
+    auto x = std::dynamic_pointer_cast<ExplainAnalyzePlan>(plan);
+    if (x == nullptr) {
+        throw InternalError("Unexpected explain analyze plan");
+    }
+    ExplainAnalyzeRunner runner(sm_manager_);
+    std::string output = runner.run(x->query_);
+    memcpy(context->data_send_ + *(context->offset_), output.c_str(), output.size());
+    *(context->offset_) += output.size();
+
+    std::fstream outfile;
+    outfile.open("output.txt", std::ios::out | std::ios::app);
+    outfile << output;
+    outfile.close();
 }

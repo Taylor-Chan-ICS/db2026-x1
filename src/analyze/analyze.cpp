@@ -2,12 +2,19 @@
 
 std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse) {
     std::shared_ptr<Query> query = std::make_shared<Query>();
-    if (auto x = std::dynamic_pointer_cast<ast::SelectStmt>(parse)) {
-        query->tables = std::move(x->tabs);
-        for (auto &tab_name : query->tables) {
-            if (!sm_manager_->db_.is_table(tab_name)) {
-                throw TableNotFoundError(tab_name);
+    current_query_ = query;
+    auto explain = std::dynamic_pointer_cast<ast::ExplainAnalyze>(parse);
+    std::shared_ptr<ast::TreeNode> analyzed_parse = explain ? std::static_pointer_cast<ast::TreeNode>(explain->select) : parse;
+    if (auto x = std::dynamic_pointer_cast<ast::SelectStmt>(analyzed_parse)) {
+        query->explain_analyze = explain != nullptr;
+        for (auto &tab_ref : x->tabs) {
+            if (!sm_manager_->db_.is_table(tab_ref.tab_name)) {
+                throw TableNotFoundError(tab_ref.tab_name);
             }
+            std::string display = tab_ref.display_name();
+            query->tables.push_back(display);
+            query->alias_to_table[display] = tab_ref.tab_name;
+            query->table_to_alias[tab_ref.tab_name] = display;
         }
 
         for (auto &sv_sel_col : x->cols) {
@@ -63,7 +70,8 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
             query->values.push_back(convert_sv_value(sv_val));
         }
     }
-    query->parse = std::move(parse);
+    query->parse = explain ? std::static_pointer_cast<ast::TreeNode>(explain) : std::move(parse);
+    current_query_.reset();
     return query;
 }
 
@@ -95,8 +103,15 @@ TabCol Analyze::check_column(const std::vector<ColMeta> &all_cols, TabCol target
 
 void Analyze::get_all_cols(const std::vector<std::string> &tab_names, std::vector<ColMeta> &all_cols) {
     for (auto &sel_tab_name : tab_names) {
-        const auto &sel_tab_cols = sm_manager_->db_.get_table(sel_tab_name).cols;
-        all_cols.insert(all_cols.end(), sel_tab_cols.begin(), sel_tab_cols.end());
+        std::string real_name = sel_tab_name;
+        if (current_query_ != nullptr && current_query_->alias_to_table.count(sel_tab_name) > 0) {
+            real_name = current_query_->alias_to_table.at(sel_tab_name);
+        }
+        const auto &sel_tab_cols = sm_manager_->db_.get_table(real_name).cols;
+        for (auto col : sel_tab_cols) {
+            col.tab_name = sel_tab_name;
+            all_cols.push_back(col);
+        }
     }
 }
 
@@ -127,7 +142,11 @@ void Analyze::check_clause(const std::vector<std::string> &tab_names, std::vecto
             cond.rhs_col = check_column(all_cols, cond.rhs_col);
         }
 
-        TabMeta &lhs_tab = sm_manager_->db_.get_table(cond.lhs_col.tab_name);
+        std::string lhs_table = cond.lhs_col.tab_name;
+        if (current_query_ != nullptr && current_query_->alias_to_table.count(lhs_table) > 0) {
+            lhs_table = current_query_->alias_to_table.at(lhs_table);
+        }
+        TabMeta &lhs_tab = sm_manager_->db_.get_table(lhs_table);
         auto lhs_col = lhs_tab.get_col(cond.lhs_col.col_name);
         ColType lhs_type = lhs_col->type;
         ColType rhs_type;
@@ -138,7 +157,11 @@ void Analyze::check_clause(const std::vector<std::string> &tab_names, std::vecto
             cond.rhs_val.init_raw(lhs_col->len);
             rhs_type = cond.rhs_val.type;
         } else {
-            TabMeta &rhs_tab = sm_manager_->db_.get_table(cond.rhs_col.tab_name);
+            std::string rhs_table = cond.rhs_col.tab_name;
+            if (current_query_ != nullptr && current_query_->alias_to_table.count(rhs_table) > 0) {
+                rhs_table = current_query_->alias_to_table.at(rhs_table);
+            }
+            TabMeta &rhs_tab = sm_manager_->db_.get_table(rhs_table);
             auto rhs_col = rhs_tab.get_col(cond.rhs_col.col_name);
             rhs_type = rhs_col->type;
         }
