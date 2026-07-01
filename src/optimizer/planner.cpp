@@ -175,9 +175,6 @@ std::shared_ptr<Plan> Planner::physical_optimization(std::shared_ptr<Query> quer
     
     // 其他物理优化
 
-    // 处理orderby
-    plan = generate_sort_plan(query, std::move(plan)); 
-
     return plan;
 }
 
@@ -309,35 +306,11 @@ std::shared_ptr<Plan> Planner::make_one_rel(std::shared_ptr<Query> query)
 
 std::shared_ptr<Plan> Planner::generate_sort_plan(std::shared_ptr<Query> query, std::shared_ptr<Plan> plan)
 {
-    auto x = std::dynamic_pointer_cast<ast::SelectStmt>(query->parse);
-    if(!x->has_sort) {
+    if(query->order_by.empty() && !query->has_limit) {
         return plan;
     }
-    std::vector<ColMeta> all_cols;
-    for (auto &sel_tab_name : query->tables) {
-        std::string real_name = real_table_name(query, sel_tab_name);
-        const auto &sel_tab_cols = sm_manager_->db_.get_table(real_name).cols;
-        for (auto col : sel_tab_cols) {
-            col.tab_name = sel_tab_name;
-            all_cols.push_back(col);
-        }
-    }
-    TabCol sel_col = {.tab_name = x->order->cols->tab_name, .col_name = x->order->cols->col_name};
-    if (sel_col.tab_name.empty()) {
-        for (auto &col : all_cols) {
-            if (col.name == sel_col.col_name) {
-                if (!sel_col.tab_name.empty()) {
-                    throw AmbiguousColumnError(sel_col.col_name);
-                }
-                sel_col.tab_name = col.tab_name;
-            }
-        }
-        if (sel_col.tab_name.empty()) {
-            throw ColumnNotFoundError(sel_col.col_name);
-        }
-    }
-    return std::make_shared<SortPlan>(T_Sort, std::move(plan), sel_col,
-                                    x->order->orderby_dir == ast::OrderBy_DESC);
+    return std::make_shared<SortPlan>(T_Sort, std::move(plan), query->order_by,
+                                      query->has_limit ? query->limit : -1);
 }
 
 
@@ -355,8 +328,16 @@ std::shared_ptr<Plan> Planner::generate_select_plan(std::shared_ptr<Query> query
     //物理优化
     auto sel_cols = query->cols;
     std::shared_ptr<Plan> plannerRoot = physical_optimization(query, context);
-    plannerRoot = std::make_shared<ProjectionPlan>(T_Projection, std::move(plannerRoot), 
-                                                        std::move(sel_cols));
+    if (query->has_aggregation || query->has_group_by || !query->aggregates.empty()) {
+        plannerRoot = std::make_shared<AggregatePlan>(T_Aggregate, std::move(plannerRoot),
+                                                      query->select_exprs, query->group_cols,
+                                                      query->aggregates, query->having_conds);
+        plannerRoot = generate_sort_plan(query, std::move(plannerRoot));
+    } else {
+        plannerRoot = generate_sort_plan(query, std::move(plannerRoot));
+        plannerRoot = std::make_shared<ProjectionPlan>(T_Projection, std::move(plannerRoot), 
+                                                            std::move(sel_cols));
+    }
 
     return plannerRoot;
 }

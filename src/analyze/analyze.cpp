@@ -17,22 +17,73 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
             query->table_to_alias[tab_ref.tab_name] = display;
         }
 
-        for (auto &sv_sel_col : x->cols) {
-            query->cols.push_back({.tab_name = sv_sel_col->tab_name, .col_name = sv_sel_col->col_name});
-        }
-
         std::vector<ColMeta> all_cols;
         get_all_cols(query->tables, all_cols);
-        if (query->cols.empty()) {
+
+        bool select_star = x->select_items.size() == 1 && x->select_items[0]->expr == nullptr;
+        query->has_group_by = !x->group_by_cols.empty();
+        query->has_limit = x->has_limit;
+        query->limit = x->limit;
+
+        if (select_star) {
             for (auto &col : all_cols) {
-                query->cols.push_back({.tab_name = col.tab_name, .col_name = col.name});
+                TabCol tab_col{.tab_name = col.tab_name, .col_name = col.name};
+                query->cols.push_back(tab_col);
+                SelectExprInfo item;
+                item.col = tab_col;
+                item.output_name = col.name;
+                query->select_exprs.push_back(item);
             }
         } else {
-            for (auto &sel_col : query->cols) {
-                sel_col = check_column(all_cols, sel_col);
+            for (auto &item : x->select_items) {
+                auto expr_info = convert_select_item(item, all_cols);
+                query->has_aggregation = query->has_aggregation || expr_info.is_agg;
+                query->select_exprs.push_back(expr_info);
+                query->cols.push_back(expr_info.is_agg ? TabCol{.tab_name = "", .col_name = expr_info.output_name}
+                                                       : expr_info.col);
             }
         }
 
+        for (auto &group_col : x->group_by_cols) {
+            query->group_cols.push_back(check_column(all_cols, {.tab_name = group_col->tab_name,
+                                                                .col_name = group_col->col_name}));
+        }
+
+        for (auto &order : x->orders) {
+            OrderByInfo order_info;
+            order_info.col = {.tab_name = order->col->tab_name, .col_name = order->col->col_name};
+            if (!query->has_aggregation && !query->has_group_by) {
+                order_info.col = check_column(all_cols, order_info.col);
+            }
+            order_info.is_desc = order->orderby_dir == ast::OrderBy_DESC;
+            query->order_by.push_back(order_info);
+        }
+
+        for (auto &having_cond : x->having_conds) {
+            query->having_conds.push_back(convert_agg_condition(having_cond, all_cols));
+        }
+        if (!query->having_conds.empty()) {
+            query->has_aggregation = true;
+        }
+
+        if (query->has_group_by || query->has_aggregation) {
+            for (auto &expr_info : query->select_exprs) {
+                if (!expr_info.is_agg) {
+                    bool found = false;
+                    for (auto &group_col : query->group_cols) {
+                        if (group_col.tab_name == expr_info.col.tab_name && group_col.col_name == expr_info.col.col_name) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        throw RMDBError("Non-aggregate column is not in GROUP BY");
+                    }
+                }
+            }
+        }
+
+        check_no_aggregate(x->conds);
         get_clause(x->conds, query->conds);
         check_clause(query->tables, query->conds);
     } else if (auto x = std::dynamic_pointer_cast<ast::UpdateStmt>(parse)) {
@@ -120,7 +171,11 @@ void Analyze::get_clause(const std::vector<std::shared_ptr<ast::BinaryExpr>> &sv
     conds.clear();
     for (auto &expr : sv_conds) {
         Condition cond;
-        cond.lhs_col = {.tab_name = expr->lhs->tab_name, .col_name = expr->lhs->col_name};
+        auto lhs_col = std::dynamic_pointer_cast<ast::Col>(expr->lhs);
+        if (lhs_col == nullptr) {
+            throw RMDBError("Left-hand side of WHERE must be a column");
+        }
+        cond.lhs_col = {.tab_name = lhs_col->tab_name, .col_name = lhs_col->col_name};
         cond.op = convert_sv_comp_op(expr->op);
         if (auto rhs_val = std::dynamic_pointer_cast<ast::Value>(expr->rhs)) {
             cond.is_rhs_val = true;
@@ -167,6 +222,128 @@ void Analyze::check_clause(const std::vector<std::string> &tab_names, std::vecto
         }
         if (lhs_type != rhs_type) {
             throw IncompatibleTypeError(coltype2str(lhs_type), coltype2str(rhs_type));
+        }
+    }
+}
+
+static AggregateType convert_agg_type(ast::AggType type) {
+    switch (type) {
+        case ast::AGG_COUNT:
+            return AGG_COUNT;
+        case ast::AGG_MAX:
+            return AGG_MAX;
+        case ast::AGG_MIN:
+            return AGG_MIN;
+        case ast::AGG_SUM:
+            return AGG_SUM;
+        case ast::AGG_AVG:
+            return AGG_AVG;
+    }
+    throw InternalError("Unexpected aggregate type");
+}
+
+static std::string agg_default_name(AggregateType type, const TabCol &col, bool is_star) {
+    switch (type) {
+        case AGG_COUNT:
+            return is_star ? "COUNT(*)" : "COUNT(" + col.col_name + ")";
+        case AGG_MAX:
+            return "MAX(" + col.col_name + ")";
+        case AGG_MIN:
+            return "MIN(" + col.col_name + ")";
+        case AGG_SUM:
+            return "SUM(" + col.col_name + ")";
+        case AGG_AVG:
+            return "AVG(" + col.col_name + ")";
+    }
+    return "";
+}
+
+SelectExprInfo Analyze::convert_select_item(const std::shared_ptr<ast::SelectItem> &item,
+                                            const std::vector<ColMeta> &all_cols) {
+    SelectExprInfo result;
+    if (auto col = std::dynamic_pointer_cast<ast::Col>(item->expr)) {
+        result.is_agg = false;
+        result.col = check_column(all_cols, {.tab_name = col->tab_name, .col_name = col->col_name});
+        result.output_name = item->alias.empty() ? result.col.col_name : item->alias;
+        return result;
+    }
+    if (auto agg = std::dynamic_pointer_cast<ast::AggExpr>(item->expr)) {
+        result.is_agg = true;
+        result.agg = convert_agg_expr(agg, all_cols, item->alias);
+        result.output_name = result.agg.alias;
+        current_query_->aggregates.push_back(result.agg);
+        return result;
+    }
+    throw InternalError("Unexpected select expression");
+}
+
+AggregateExprInfo Analyze::convert_agg_expr(const std::shared_ptr<ast::AggExpr> &agg,
+                                            const std::vector<ColMeta> &all_cols,
+                                            const std::string &alias) {
+    AggregateExprInfo result;
+    result.type = convert_agg_type(agg->type);
+    result.is_star = agg->is_star;
+    if (result.is_star) {
+        if (result.type != AGG_COUNT) {
+            throw RMDBError("Only COUNT supports *");
+        }
+    } else {
+        result.col = check_column(all_cols, {.tab_name = agg->col->tab_name, .col_name = agg->col->col_name});
+        auto col = std::find_if(all_cols.begin(), all_cols.end(), [&](const ColMeta &meta) {
+            return meta.tab_name == result.col.tab_name && meta.name == result.col.col_name;
+        });
+        if (col == all_cols.end()) {
+            throw ColumnNotFoundError(result.col.col_name);
+        }
+        if (result.type != AGG_COUNT && col->type == TYPE_STRING) {
+            throw RMDBError("Aggregate function requires numeric column");
+        }
+    }
+    result.alias = alias.empty() ? agg_default_name(result.type, result.col, result.is_star) : alias;
+    return result;
+}
+
+AggregateOperand Analyze::convert_agg_operand(const std::shared_ptr<ast::Expr> &expr,
+                                              const std::vector<ColMeta> &all_cols) {
+    AggregateOperand result;
+    if (auto val = std::dynamic_pointer_cast<ast::Value>(expr)) {
+        result.is_value = true;
+        result.value = convert_sv_value(val);
+        return result;
+    }
+    if (auto col = std::dynamic_pointer_cast<ast::Col>(expr)) {
+        result.col = check_column(all_cols, {.tab_name = col->tab_name, .col_name = col->col_name});
+        return result;
+    }
+    if (auto agg = std::dynamic_pointer_cast<ast::AggExpr>(expr)) {
+        result.is_agg = true;
+        result.agg = convert_agg_expr(agg, all_cols, "");
+        current_query_->aggregates.push_back(result.agg);
+        return result;
+    }
+    throw InternalError("Unexpected condition expression");
+}
+
+AggregateCondition Analyze::convert_agg_condition(const std::shared_ptr<ast::BinaryExpr> &expr,
+                                                  const std::vector<ColMeta> &all_cols) {
+    AggregateCondition cond;
+    cond.lhs = convert_agg_operand(expr->lhs, all_cols);
+    cond.op = convert_sv_comp_op(expr->op);
+    cond.rhs = convert_agg_operand(expr->rhs, all_cols);
+    if (!cond.lhs.is_value && !cond.lhs.is_agg && !current_query_->has_group_by) {
+        throw RMDBError("HAVING column must be grouped");
+    }
+    if (!cond.rhs.is_value && !cond.rhs.is_agg && !current_query_->has_group_by) {
+        throw RMDBError("HAVING column must be grouped");
+    }
+    return cond;
+}
+
+void Analyze::check_no_aggregate(const std::vector<std::shared_ptr<ast::BinaryExpr>> &conds) {
+    for (auto &cond : conds) {
+        if (std::dynamic_pointer_cast<ast::AggExpr>(cond->lhs) ||
+            std::dynamic_pointer_cast<ast::AggExpr>(cond->rhs)) {
+            throw RMDBError("Aggregate function is not allowed in WHERE");
         }
     }
 }

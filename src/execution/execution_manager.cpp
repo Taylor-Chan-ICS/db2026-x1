@@ -157,9 +157,15 @@ void QlManager::run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Co
 void QlManager::select_from(std::unique_ptr<AbstractExecutor> executorTreeRoot, std::vector<TabCol> sel_cols, 
                             Context *context) {
     std::vector<std::string> captions;
-    captions.reserve(sel_cols.size());
-    for (auto &sel_col : sel_cols) {
-        captions.push_back(sel_col.col_name);
+    captions.reserve(std::max(executorTreeRoot->cols().size(), sel_cols.size()));
+    if (!executorTreeRoot->cols().empty()) {
+        for (auto &col : executorTreeRoot->cols()) {
+            captions.push_back(col.name);
+        }
+    } else {
+        for (auto &sel_col : sel_cols) {
+            captions.push_back(sel_col.col_name);
+        }
     }
 
     // Print header into buffer

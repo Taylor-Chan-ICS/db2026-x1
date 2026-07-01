@@ -21,7 +21,7 @@ using namespace ast;
 %define parse.error verbose
 
 // keywords
-%token SHOW TABLES CREATE TABLE DROP DESC INSERT INTO VALUES DELETE FROM ASC ORDER BY
+%token SHOW TABLES CREATE TABLE DROP DESC INSERT INTO VALUES DELETE FROM AS COUNT MAX MIN SUM AVG GROUP HAVING LIMIT ASC ORDER BY
 WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN ON EXPLAIN ANALYZE EXIT HELP TXN_BEGIN TXN_COMMIT TXN_ABORT TXN_ROLLBACK ORDER_BY ENABLE_NESTLOOP ENABLE_SORTMERGE
 // non-keywords
 %token LEQ NEQ GEQ T_EOF
@@ -38,7 +38,8 @@ WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN ON EXPLAIN ANALYZE EXIT HE
 %type <sv_fields> fieldList
 %type <sv_type_len> type
 %type <sv_comp_op> op
-%type <sv_expr> expr
+%type <sv_expr> expr aggExpr select_expr
+%type <sv_int> opt_limit_clause
 %type <sv_val> value
 %type <sv_vals> valueList
 %type <sv_str> tbName colName
@@ -46,12 +47,15 @@ WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN ON EXPLAIN ANALYZE EXIT HE
 %type <sv_table_ref> tableRef
 %type <sv_table_list> tableList
 %type <sv_col> col
-%type <sv_cols> colList selector
+%type <sv_cols> opt_group_clause group_clause
+%type <sv_select_item> select_item
+%type <sv_select_items> select_list
 %type <sv_set_clause> setClause
 %type <sv_set_clauses> setClauses
 %type <sv_cond> condition
-%type <sv_conds> whereClause optWhereClause
-%type <sv_orderby>  order_clause opt_order_clause
+%type <sv_conds> whereClause optWhereClause opt_having_clause having_clause
+%type <sv_orderby>  order_clause
+%type <sv_orderbys> order_clauses opt_order_clause
 %type <sv_orderby_dir> opt_asc_desc
 %type <sv_setKnobType> set_knob_type
 
@@ -164,17 +168,17 @@ dml:
     ;
 
 selectStmt:
-        SELECT selector FROM tableList optWhereClause opt_order_clause
+        SELECT select_list FROM tableList optWhereClause opt_group_clause opt_having_clause opt_order_clause opt_limit_clause
     {
         auto conds = $4.join_conds;
         conds.insert(conds.end(), $5.begin(), $5.end());
-        $$ = std::make_shared<SelectStmt>($2, $4.tabs, conds, $6);
+        $$ = std::make_shared<SelectStmt>($2, $4.tabs, conds, $6, $7, $8, $9, $9 >= 0);
     }
-    |   EXPLAIN ANALYZE SELECT selector FROM tableList optWhereClause opt_order_clause
+    |   EXPLAIN ANALYZE SELECT select_list FROM tableList optWhereClause opt_group_clause opt_having_clause opt_order_clause opt_limit_clause
     {
         auto conds = $6.join_conds;
         conds.insert(conds.end(), $7.begin(), $7.end());
-        auto select = std::make_shared<SelectStmt>($4, $6.tabs, conds, $8);
+        auto select = std::make_shared<SelectStmt>($4, $6.tabs, conds, $8, $9, $10, $11, $11 >= 0);
         $$ = std::make_shared<ExplainAnalyze>(select);
     }
     ;
@@ -254,7 +258,7 @@ value:
     ;
 
 condition:
-        col op expr
+        expr op expr
     {
         $$ = std::make_shared<BinaryExpr>($1, $2, $3);
     }
@@ -287,17 +291,6 @@ col:
     |   colName
     {
         $$ = std::make_shared<Col>("", $1);
-    }
-    ;
-
-colList:
-        col
-    {
-        $$ = std::vector<std::shared_ptr<Col>>{$1};
-    }
-    |   colList ',' col
-    {
-        $$.push_back($3);
     }
     ;
 
@@ -337,6 +330,34 @@ expr:
     {
         $$ = std::static_pointer_cast<Expr>($1);
     }
+    |   aggExpr
+    ;
+
+aggExpr:
+        COUNT '(' col ')'
+    {
+        $$ = std::make_shared<AggExpr>(AGG_COUNT, $3, false);
+    }
+    |   MAX '(' col ')'
+    {
+        $$ = std::make_shared<AggExpr>(AGG_MAX, $3, false);
+    }
+    |   MIN '(' col ')'
+    {
+        $$ = std::make_shared<AggExpr>(AGG_MIN, $3, false);
+    }
+    |   SUM '(' col ')'
+    {
+        $$ = std::make_shared<AggExpr>(AGG_SUM, $3, false);
+    }
+    |   AVG '(' col ')'
+    {
+        $$ = std::make_shared<AggExpr>(AGG_AVG, $3, false);
+    }
+    |   COUNT '(' '*' ')'
+    {
+        $$ = std::make_shared<AggExpr>(AGG_COUNT, nullptr, true);
+    }
     ;
 
 setClauses:
@@ -357,12 +378,42 @@ setClause:
     }
     ;
 
-selector:
+select_list:
+        select_item
+    {
+        $$ = std::vector<std::shared_ptr<SelectItem>>{$1};
+    }
+    |   select_list ',' select_item
+    {
+        $$.push_back($3);
+    }
+    ;
+
+select_item:
+        select_expr
+    {
+        $$ = std::make_shared<SelectItem>($1, "");
+    }
+    |   select_expr AS colName
+    {
+        $$ = std::make_shared<SelectItem>($1, $3);
+    }
+    |   select_expr colName
+    {
+        $$ = std::make_shared<SelectItem>($1, $2);
+    }
+    ;
+
+select_expr:
         '*'
     {
-        $$ = {};
+        $$ = nullptr;
     }
-    |   colList
+    |   col
+    {
+        $$ = std::static_pointer_cast<Expr>($1);
+    }
+    |   aggExpr
     ;
 
 tableList:
@@ -397,11 +448,22 @@ tableRef:
     ;
 
 opt_order_clause:
-    ORDER BY order_clause      
+    ORDER BY order_clauses      
     { 
         $$ = $3; 
     }
-    |   /* epsilon */ { /* ignore*/ }
+    |   /* epsilon */ { $$ = {}; }
+    ;
+
+order_clauses:
+      order_clause
+    {
+        $$ = std::vector<std::shared_ptr<OrderBy>>{$1};
+    }
+    | order_clauses ',' order_clause
+    {
+        $$.push_back($3);
+    }
     ;
 
 order_clause:
@@ -416,6 +478,52 @@ opt_asc_desc:
     |  DESC      { $$ = OrderBy_DESC;    }
     |       { $$ = OrderBy_DEFAULT; }
     ;    
+
+opt_group_clause:
+    GROUP BY group_clause
+    {
+        $$ = $3;
+    }
+    |   /* epsilon */ { $$ = {}; }
+    ;
+
+group_clause:
+      col
+    {
+        $$ = std::vector<std::shared_ptr<Col>>{$1};
+    }
+    | group_clause ',' col
+    {
+        $$.push_back($3);
+    }
+    ;
+
+opt_having_clause:
+    HAVING having_clause
+    {
+        $$ = $2;
+    }
+    |   /* epsilon */ { $$ = {}; }
+    ;
+
+having_clause:
+      condition
+    {
+        $$ = std::vector<std::shared_ptr<BinaryExpr>>{$1};
+    }
+    | having_clause AND condition
+    {
+        $$.push_back($3);
+    }
+    ;
+
+opt_limit_clause:
+    LIMIT VALUE_INT
+    {
+        $$ = $2;
+    }
+    |   /* epsilon */ { $$ = -1; }
+    ;
 
 set_knob_type:
     ENABLE_NESTLOOP { $$ = EnableNestLoop; }
