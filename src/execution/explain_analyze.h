@@ -116,6 +116,30 @@ class ExplainAnalyzeRunner {
         return cond.lhs_col.tab_name == table || (!cond.is_rhs_val && cond.rhs_col.tab_name == table);
     }
 
+    static bool condition_connects_sets(const Condition &cond, const std::set<std::string> &left,
+                                        const std::set<std::string> &right) {
+        std::set<std::string> tables;
+        condition_tables(cond, tables);
+        bool left_hit = false;
+        bool right_hit = false;
+        for (auto &table : tables) {
+            left_hit = left_hit || left.count(table) > 0;
+            right_hit = right_hit || right.count(table) > 0;
+        }
+        return left_hit && right_hit;
+    }
+
+    static bool condition_within_set(const Condition &cond, const std::set<std::string> &tables) {
+        std::set<std::string> cond_tables;
+        condition_tables(cond, cond_tables);
+        for (auto &table : cond_tables) {
+            if (tables.count(table) == 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     std::shared_ptr<ExplainNode> make_scan(const std::shared_ptr<Query> &query, const std::string &table) {
         auto node = std::make_shared<ExplainNode>();
         node->kind = ExplainNode::Kind::Scan;
@@ -260,26 +284,57 @@ class ExplainAnalyzeRunner {
         }
 
         std::shared_ptr<ExplainNode> root = leaves[0];
+        std::vector<bool> used(leaves.size(), false);
+        used[0] = true;
         std::set<std::string> joined = node_tables(root);
-        for (size_t i = 1; i < leaves.size(); ++i) {
-            auto right = leaves[i];
+
+        for (size_t joined_count = 1; joined_count < leaves.size(); ++joined_count) {
+            size_t best_idx = leaves.size();
+            size_t best_cond_count = 0;
+            for (size_t i = 1; i < leaves.size(); ++i) {
+                if (used[i]) {
+                    continue;
+                }
+                auto candidate_tables = node_tables(leaves[i]);
+                size_t cond_count = 0;
+                for (auto &cond : join_conds) {
+                    if (condition_connects_sets(cond, joined, candidate_tables)) {
+                        cond_count++;
+                    }
+                }
+                if (best_idx == leaves.size() || cond_count > best_cond_count) {
+                    best_idx = i;
+                    best_cond_count = cond_count;
+                }
+            }
+            if (best_idx == leaves.size()) {
+                break;
+            }
+
+            auto right = leaves[best_idx];
             auto right_tables = node_tables(right);
             std::vector<Condition> conds_for_join;
-            for (auto &cond : join_conds) {
-                std::set<std::string> ct;
-                condition_tables(cond, ct);
-                bool left_hit = false;
-                bool right_hit = false;
-                for (auto &t : ct) {
-                    left_hit = left_hit || joined.count(t) > 0;
-                    right_hit = right_hit || right_tables.count(t) > 0;
-                }
-                if (left_hit && right_hit) {
-                    conds_for_join.push_back(cond);
+            auto cond_it = join_conds.begin();
+            while (cond_it != join_conds.end()) {
+                if (condition_connects_sets(*cond_it, joined, right_tables)) {
+                    conds_for_join.push_back(*cond_it);
+                    cond_it = join_conds.erase(cond_it);
+                } else {
+                    ++cond_it;
                 }
             }
             root = make_join(root, right, conds_for_join);
+            used[best_idx] = true;
             joined = node_tables(root);
+            auto residual_it = join_conds.begin();
+            while (residual_it != join_conds.end()) {
+                if (condition_within_set(*residual_it, joined)) {
+                    root->conditions.push_back(*residual_it);
+                    residual_it = join_conds.erase(residual_it);
+                } else {
+                    ++residual_it;
+                }
+            }
         }
 
         std::vector<TabCol> root_cols = query->cols;
