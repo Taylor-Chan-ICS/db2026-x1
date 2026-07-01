@@ -79,6 +79,7 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 "GROUP" { return GROUP; }
 "HAVING" { return HAVING; }
 "LIMIT" { return LIMIT; }
+"UNION" { return UNION; }
 "WHERE" { return WHERE; }
 "UPDATE" { return UPDATE; }
 "SET" { return SET; }

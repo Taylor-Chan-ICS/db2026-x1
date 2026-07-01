@@ -23,6 +23,7 @@ See the Mulan PSL v2 for more details. */
 #include "execution/executor_insert.h"
 #include "execution/executor_delete.h"
 #include "execution/executor_aggregate.h"
+#include "execution/executor_union.h"
 #include "execution/execution_sort.h"
 #include "common/common.h"
 
@@ -188,6 +189,12 @@ class Portal
             return std::make_unique<AggregateExecutor>(convert_plan_executor(x->subplan_, context),
                                                        x->select_exprs_, x->group_cols_,
                                                        x->aggregates_, x->having_conds_);
+        } else if(auto x = std::dynamic_pointer_cast<UnionPlan>(plan)) {
+            std::vector<std::unique_ptr<AbstractExecutor>> children;
+            for (auto &subplan : x->subplans_) {
+                children.push_back(convert_plan_executor(subplan, context));
+            }
+            return std::make_unique<UnionExecutor>(std::move(children), x->output_cols_, x->alias_);
         }
         return nullptr;
     }
@@ -205,6 +212,13 @@ class Portal
         }
         if (auto s = std::dynamic_pointer_cast<SortPlan>(plan)) {
             return output_cols_from_plan(s->subplan_);
+        }
+        if (auto u = std::dynamic_pointer_cast<UnionPlan>(plan)) {
+            std::vector<TabCol> cols;
+            for (auto &col : u->output_cols_) {
+                cols.push_back({.tab_name = u->alias_, .col_name = col.name});
+            }
+            return cols;
         }
         return {};
     }

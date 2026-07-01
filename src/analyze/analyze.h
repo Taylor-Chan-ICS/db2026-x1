@@ -38,6 +38,10 @@ class Query{
     bool has_group_by = false;
     bool has_limit = false;
     int limit = -1;
+    bool has_union = false;
+    std::string union_alias;
+    std::vector<std::shared_ptr<Query>> union_branches;
+    std::vector<UnionOutputCol> union_output_cols;
     // 表名
     std::vector<std::string> tables;
     std::map<std::string, std::string> alias_to_table;
@@ -78,6 +82,8 @@ private:
     AggregateOperand convert_agg_operand(const std::shared_ptr<ast::Expr> &expr,
                                          const std::vector<ColMeta> &all_cols);
     void check_no_aggregate(const std::vector<std::shared_ptr<ast::BinaryExpr>> &conds);
+    void analyze_union_select(const std::shared_ptr<ast::SelectStmt> &select, Query *query);
+    std::vector<UnionOutputCol> derive_union_schema(const std::vector<std::shared_ptr<Query>> &branches);
     Value convert_sv_value(const std::shared_ptr<ast::Value> &sv_val);
     CompOp convert_sv_comp_op(ast::SvCompOp op);
 };

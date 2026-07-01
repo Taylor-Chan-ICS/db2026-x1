@@ -47,6 +47,7 @@ typedef enum PlanTag{
     T_SortMerge,    // sort merge join
     T_Sort,
     T_Aggregate,
+    T_Union,
     T_Projection
 } PlanTag;
 
@@ -149,6 +150,24 @@ class AggregatePlan : public Plan
         std::vector<TabCol> group_cols_;
         std::vector<AggregateExprInfo> aggregates_;
         std::vector<AggregateCondition> having_conds_;
+};
+
+class UnionPlan : public Plan
+{
+    public:
+        UnionPlan(PlanTag tag, std::vector<std::shared_ptr<Plan>> subplans,
+                  std::vector<UnionOutputCol> output_cols,
+                  std::string alias)
+        {
+            Plan::tag = tag;
+            subplans_ = std::move(subplans);
+            output_cols_ = std::move(output_cols);
+            alias_ = std::move(alias);
+        }
+        ~UnionPlan(){}
+        std::vector<std::shared_ptr<Plan>> subplans_;
+        std::vector<UnionOutputCol> output_cols_;
+        std::string alias_;
 };
 
 class SortPlan : public Plan

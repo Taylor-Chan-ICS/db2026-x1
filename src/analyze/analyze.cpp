@@ -7,6 +7,12 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
     std::shared_ptr<ast::TreeNode> analyzed_parse = explain ? std::static_pointer_cast<ast::TreeNode>(explain->select) : parse;
     if (auto x = std::dynamic_pointer_cast<ast::SelectStmt>(analyzed_parse)) {
         query->explain_analyze = explain != nullptr;
+        if (x->tabs.size() == 1 && x->tabs[0].is_derived()) {
+            analyze_union_select(x, query.get());
+            query->parse = explain ? std::static_pointer_cast<ast::TreeNode>(explain) : std::move(parse);
+            current_query_.reset();
+            return query;
+        }
         for (auto &tab_ref : x->tabs) {
             if (!sm_manager_->db_.is_table(tab_ref.tab_name)) {
                 throw TableNotFoundError(tab_ref.tab_name);
@@ -368,4 +374,113 @@ CompOp Analyze::convert_sv_comp_op(ast::SvCompOp op) {
         {ast::SV_OP_GT, OP_GT}, {ast::SV_OP_LE, OP_LE}, {ast::SV_OP_GE, OP_GE},
     };
     return m.at(op);
+}
+
+static bool union_type_compatible(ColType lhs, ColType rhs) {
+    if (lhs == rhs) {
+        return true;
+    }
+    return (lhs == TYPE_INT && rhs == TYPE_FLOAT) || (lhs == TYPE_FLOAT && rhs == TYPE_INT);
+}
+
+std::vector<UnionOutputCol> Analyze::derive_union_schema(const std::vector<std::shared_ptr<Query>> &branches) {
+    if (branches.size() < 2) {
+        throw RMDBError("UNION requires at least two branches");
+    }
+    std::vector<std::vector<ColMeta>> branch_cols;
+    branch_cols.reserve(branches.size());
+    for (auto &branch : branches) {
+        std::vector<ColMeta> all_cols;
+        get_all_cols(branch->tables, all_cols);
+        std::vector<ColMeta> cols;
+        for (auto &sel_col : branch->cols) {
+            auto pos = std::find_if(all_cols.begin(), all_cols.end(), [&](const ColMeta &col) {
+                return col.tab_name == sel_col.tab_name && col.name == sel_col.col_name;
+            });
+            if (pos == all_cols.end()) {
+                throw ColumnNotFoundError(sel_col.tab_name + "." + sel_col.col_name);
+            }
+            cols.push_back(*pos);
+        }
+        branch_cols.push_back(std::move(cols));
+    }
+
+    size_t col_count = branch_cols[0].size();
+    for (auto &cols : branch_cols) {
+        if (cols.size() != col_count) {
+            throw RMDBError("UNION branch column count mismatch");
+        }
+    }
+
+    std::vector<UnionOutputCol> schema;
+    for (size_t i = 0; i < col_count; ++i) {
+        UnionOutputCol out{.name = branch_cols[0][i].name,
+                           .type = branch_cols[0][i].type,
+                           .len = branch_cols[0][i].len};
+        for (size_t b = 1; b < branch_cols.size(); ++b) {
+            ColType rhs = branch_cols[b][i].type;
+            if (!union_type_compatible(out.type, rhs)) {
+                throw RMDBError("UNION branch column type mismatch");
+            }
+            if ((out.type == TYPE_INT && rhs == TYPE_FLOAT) || (out.type == TYPE_FLOAT && rhs == TYPE_INT)) {
+                out.type = TYPE_FLOAT;
+                out.len = sizeof(float);
+            } else if (out.type == TYPE_STRING && rhs == TYPE_STRING) {
+                out.len = std::max(out.len, branch_cols[b][i].len);
+            }
+        }
+        schema.push_back(out);
+    }
+    return schema;
+}
+
+void Analyze::analyze_union_select(const std::shared_ptr<ast::SelectStmt> &select, Query *query) {
+    if (select->tabs.size() != 1 || !select->tabs[0].is_derived()) {
+        throw InternalError("Unexpected union select");
+    }
+    auto &ref = select->tabs[0];
+    query->has_union = true;
+    query->union_alias = ref.display_name();
+    if (query->union_alias.empty()) {
+        throw RMDBError("UNION derived table requires alias");
+    }
+
+    for (auto &branch_select : ref.derived_union->branches) {
+        current_query_.reset();
+        auto branch_query = do_analyze(std::static_pointer_cast<ast::TreeNode>(branch_select));
+        query->union_branches.push_back(branch_query);
+    }
+    current_query_.reset();
+    current_query_ = std::shared_ptr<Query>(query, [](Query *) {});
+    query->union_output_cols = derive_union_schema(query->union_branches);
+
+    bool select_star = select->select_items.size() == 1 && select->select_items[0]->expr == nullptr;
+    if (!select_star) {
+        throw RMDBError("Only SELECT * is supported over UNION derived table");
+    }
+    for (auto &out_col : query->union_output_cols) {
+        query->cols.push_back({.tab_name = query->union_alias, .col_name = out_col.name});
+    }
+
+    if (!select->conds.empty() || !select->group_by_cols.empty() || !select->having_conds.empty()) {
+        throw RMDBError("Unsupported clause over UNION derived table");
+    }
+    query->has_limit = select->has_limit;
+    query->limit = select->limit;
+    for (auto &order : select->orders) {
+        OrderByInfo order_info;
+        order_info.col = {.tab_name = query->union_alias, .col_name = order->col->col_name};
+        bool found = false;
+        for (auto &out_col : query->union_output_cols) {
+            if (out_col.name == order_info.col.col_name) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            throw ColumnNotFoundError(order_info.col.col_name);
+        }
+        order_info.is_desc = order->orderby_dir == ast::OrderBy_DESC;
+        query->order_by.push_back(order_info);
+    }
 }

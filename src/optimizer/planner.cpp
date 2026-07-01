@@ -326,6 +326,18 @@ std::shared_ptr<Plan> Planner::generate_select_plan(std::shared_ptr<Query> query
     query = logical_optimization(std::move(query), context);
 
     //物理优化
+    if (query->has_union) {
+        std::vector<std::shared_ptr<Plan>> subplans;
+        for (auto &branch : query->union_branches) {
+            subplans.push_back(generate_select_plan(branch, context));
+        }
+        std::shared_ptr<Plan> plannerRoot = std::make_shared<UnionPlan>(T_Union, std::move(subplans),
+                                                                        query->union_output_cols,
+                                                                        query->union_alias);
+        plannerRoot = generate_sort_plan(query, std::move(plannerRoot));
+        return plannerRoot;
+    }
+
     auto sel_cols = query->cols;
     std::shared_ptr<Plan> plannerRoot = physical_optimization(query, context);
     if (query->has_aggregation || query->has_group_by || !query->aggregates.empty()) {
