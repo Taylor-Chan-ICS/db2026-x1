@@ -60,7 +60,7 @@ class ExplainAnalyzeRunner {
             os << value.float_val;
             return os.str();
         }
-        return value.str_val;
+        return "'" + value.str_val + "'";
     }
 
     static std::string col_to_string(const TabCol &col) {
@@ -68,14 +68,6 @@ class ExplainAnalyzeRunner {
     }
 
     static std::string cond_to_string(Condition cond) {
-        if (!cond.is_rhs_val && col_to_string(cond.rhs_col) < col_to_string(cond.lhs_col)) {
-            static std::map<CompOp, CompOp> swap_op = {
-                {OP_EQ, OP_EQ}, {OP_NE, OP_NE}, {OP_LT, OP_GT},
-                {OP_GT, OP_LT}, {OP_LE, OP_GE}, {OP_GE, OP_LE},
-            };
-            std::swap(cond.lhs_col, cond.rhs_col);
-            cond.op = swap_op.at(cond.op);
-        }
         std::string rhs = cond.is_rhs_val ? value_to_string(cond.rhs_val) : col_to_string(cond.rhs_col);
         return col_to_string(cond.lhs_col) + op_to_string(cond.op) + rhs;
     }
@@ -230,7 +222,7 @@ class ExplainAnalyzeRunner {
         for (auto cond : query->conds) {
             std::set<std::string> tables;
             condition_tables(cond, tables);
-            if (tables.size() <= 1 && cond.is_rhs_val) {
+            if (tables.size() <= 1) {
                 single_conds.push_back(cond);
             } else {
                 join_conds.push_back(cond);
@@ -290,7 +282,9 @@ class ExplainAnalyzeRunner {
             joined = node_tables(root);
         }
 
-        root = make_project(root, query->cols, root_all);
+        std::vector<TabCol> root_cols = query->cols;
+        std::sort(root_cols.begin(), root_cols.end());
+        root = make_project(root, root_cols, root_all);
         return root;
     }
 
@@ -354,28 +348,29 @@ class ExplainAnalyzeRunner {
     }
 
     void format(const std::shared_ptr<ExplainNode> &node, int depth, std::ostringstream &os) {
-        os << std::string(depth * 4, ' ');
+        os << std::string(depth, '\t');
         if (node->kind == ExplainNode::Kind::Scan) {
-            os << "Scan(table=" << node->real_table << ",  type=SeqScan,  rows=" << node->rows << ")\n";
+            os << "Scan(table=" << node->real_table << ", type=SeqScan, rows=" << node->rows << ")\n";
         } else if (node->kind == ExplainNode::Kind::Filter) {
-            os << "Filter(condition=[" << join_list(sorted_condition_strings(node->conditions)) << "],  rows="
+            os << "Filter(condition=[" << join_list(sorted_condition_strings(node->conditions)) << "], rows="
                << node->rows << ")\n";
         } else if (node->kind == ExplainNode::Kind::Project) {
             if (node->project_all) {
-                os << "Project(columns=[*],  rows=" << node->rows << ")\n";
+                os << "Project(columns=[*], rows=" << node->rows << ")\n";
             } else {
                 std::vector<std::string> cols;
                 for (auto col : node->columns) {
                     cols.push_back(col_to_string(col));
                 }
-                os << "Project(columns=[" << join_list(cols) << "],  rows=" << node->rows << ")\n";
+                std::sort(cols.begin(), cols.end());
+                os << "Project(columns=[" << join_list(cols) << "], rows=" << node->rows << ")\n";
             }
         } else {
             auto table_list = node_real_tables(node);
             std::sort(table_list.begin(), table_list.end());
             table_list.erase(std::unique(table_list.begin(), table_list.end()), table_list.end());
-            os << "Join(tables=[" << join_list(table_list) << "],  condition=["
-               << join_list(sorted_condition_strings(node->conditions)) << "],  rows=" << node->rows << ")\n";
+            os << "Join(tables=[" << join_list(table_list) << "], condition=["
+               << join_list(sorted_condition_strings(node->conditions)) << "], rows=" << node->rows << ")\n";
         }
         for (auto &child : node->children) {
             format(child, depth + 1, os);
