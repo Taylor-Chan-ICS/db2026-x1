@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <map>
-#include <limits>
 #include <set>
 #include <sstream>
 
@@ -16,8 +15,6 @@ struct ExplainNode {
     Kind kind;
     std::string table;
     std::string real_table;
-    bool use_index = false;
-    std::vector<std::string> index_col_names;
     std::vector<Condition> conditions;
     std::vector<TabCol> columns;
     std::vector<std::shared_ptr<ExplainNode>> children;
@@ -119,37 +116,6 @@ class ExplainAnalyzeRunner {
         return cond.lhs_col.tab_name == table || (!cond.is_rhs_val && cond.rhs_col.tab_name == table);
     }
 
-    static bool rid_less(const Rid &lhs, const Rid &rhs) {
-        if (lhs.page_no != rhs.page_no) {
-            return lhs.page_no < rhs.page_no;
-        }
-        return lhs.slot_no < rhs.slot_no;
-    }
-
-    void fill_min(char *dest, const ColMeta &col) {
-        if (col.type == TYPE_INT) {
-            int v = std::numeric_limits<int>::min();
-            memcpy(dest, &v, sizeof(int));
-        } else if (col.type == TYPE_FLOAT) {
-            float v = -std::numeric_limits<float>::max();
-            memcpy(dest, &v, sizeof(float));
-        } else {
-            memset(dest, 0, col.len);
-        }
-    }
-
-    void fill_max(char *dest, const ColMeta &col) {
-        if (col.type == TYPE_INT) {
-            int v = std::numeric_limits<int>::max();
-            memcpy(dest, &v, sizeof(int));
-        } else if (col.type == TYPE_FLOAT) {
-            float v = std::numeric_limits<float>::max();
-            memcpy(dest, &v, sizeof(float));
-        } else {
-            memset(dest, 0x7f, col.len);
-        }
-    }
-
     static bool condition_connects_sets(const Condition &cond, const std::set<std::string> &left,
                                         const std::set<std::string> &right) {
         std::set<std::string> tables;
@@ -212,54 +178,6 @@ class ExplainAnalyzeRunner {
         return node;
     }
 
-    bool choose_filter_index(const std::shared_ptr<ExplainNode> &scan, const std::vector<Condition> &conds) {
-        auto &tab = sm_manager_->db_.get_table(scan->real_table);
-        size_t best_prefix = 0;
-        std::vector<std::string> best_cols;
-        for (auto &index : tab.indexes) {
-            size_t prefix = 0;
-            bool stopped = false;
-            for (auto &col : index.cols) {
-                bool has_eq = false;
-                bool has_range = false;
-                for (auto &cond : conds) {
-                    if (!cond.is_rhs_val || cond.lhs_col.tab_name != scan->table || cond.lhs_col.col_name != col.name) {
-                        continue;
-                    }
-                    if (cond.op == OP_EQ) {
-                        has_eq = true;
-                    } else if (cond.op == OP_LT || cond.op == OP_LE || cond.op == OP_GT || cond.op == OP_GE) {
-                        has_range = true;
-                    }
-                }
-                if (has_eq) {
-                    prefix++;
-                } else if (has_range) {
-                    prefix++;
-                    stopped = true;
-                } else {
-                    stopped = true;
-                }
-                if (stopped) {
-                    break;
-                }
-            }
-            if (prefix > best_prefix) {
-                best_prefix = prefix;
-                best_cols.clear();
-                for (auto &col : index.cols) {
-                    best_cols.push_back(col.name);
-                }
-            }
-        }
-        if (best_prefix == 0) {
-            return false;
-        }
-        scan->use_index = true;
-        scan->index_col_names = std::move(best_cols);
-        return true;
-    }
-
     std::shared_ptr<ExplainNode> make_project(std::shared_ptr<ExplainNode> child, std::vector<TabCol> cols, bool all) {
         auto node = std::make_shared<ExplainNode>();
         node->kind = ExplainNode::Kind::Project;
@@ -316,207 +234,6 @@ class ExplainAnalyzeRunner {
             result.insert(child_tables.begin(), child_tables.end());
         }
         return result;
-    }
-
-    std::shared_ptr<ExplainNode> find_scan_node(const std::shared_ptr<ExplainNode> &node, const std::string &table) {
-        if (node->kind == ExplainNode::Kind::Scan && node->table == table) {
-            return node;
-        }
-        for (auto &child : node->children) {
-            auto result = find_scan_node(child, table);
-            if (result != nullptr) {
-                return result;
-            }
-        }
-        return nullptr;
-    }
-
-    ColMeta find_col_meta(const std::vector<ColMeta> &cols, const TabCol &target) {
-        auto it = std::find_if(cols.begin(), cols.end(), [&](const ColMeta &col) {
-            return col.tab_name == target.tab_name && col.name == target.col_name;
-        });
-        if (it == cols.end()) {
-            throw ColumnNotFoundError(target.tab_name + "." + target.col_name);
-        }
-        return *it;
-    }
-
-    std::vector<char> make_lookup_key(const std::shared_ptr<ExplainNode> &right_scan, const ColMeta &right_col,
-                                      const RmRecord *left_rec, const std::vector<ColMeta> &left_cols,
-                                      const TabCol &left_col_ref) {
-        auto left_col = find_col_meta(left_cols, left_col_ref);
-        std::vector<char> key(right_col.len);
-        memcpy(key.data(), left_rec->data + left_col.offset, left_col.len);
-        return key;
-    }
-
-    std::vector<Rid> collect_filter_index_rids(const std::shared_ptr<ExplainNode> &scan,
-                                               const std::vector<Condition> &conds) {
-        auto &tab = sm_manager_->db_.get_table(scan->real_table);
-        auto index_meta = *(tab.get_index_meta(scan->index_col_names));
-        auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(scan->real_table, index_meta.cols)).get();
-        std::vector<char> lower(index_meta.col_tot_len);
-        std::vector<char> upper(index_meta.col_tot_len);
-        int offset = 0;
-        bool has_lower = false;
-        bool has_upper = false;
-        bool lower_inclusive = true;
-        bool upper_inclusive = true;
-        bool usable_prefix = true;
-        bool fill_lower_tail_max = false;
-        bool fill_upper_tail_min = false;
-
-        for (auto &col : index_meta.cols) {
-            const Condition *eq = nullptr;
-            const Condition *gt = nullptr;
-            const Condition *ge = nullptr;
-            const Condition *lt = nullptr;
-            const Condition *le = nullptr;
-            for (auto &cond : conds) {
-                if (!cond.is_rhs_val || cond.lhs_col.tab_name != scan->table || cond.lhs_col.col_name != col.name) {
-                    continue;
-                }
-                if (cond.op == OP_EQ) {
-                    eq = &cond;
-                } else if (cond.op == OP_GT) {
-                    gt = &cond;
-                } else if (cond.op == OP_GE) {
-                    ge = &cond;
-                } else if (cond.op == OP_LT) {
-                    lt = &cond;
-                } else if (cond.op == OP_LE) {
-                    le = &cond;
-                }
-            }
-
-            if (usable_prefix && eq != nullptr) {
-                memcpy(lower.data() + offset, eq->rhs_val.raw->data, col.len);
-                memcpy(upper.data() + offset, eq->rhs_val.raw->data, col.len);
-                has_lower = true;
-                has_upper = true;
-            } else if (usable_prefix && (gt != nullptr || ge != nullptr || lt != nullptr || le != nullptr)) {
-                auto lower_cond = ge != nullptr ? ge : gt;
-                auto upper_cond = le != nullptr ? le : lt;
-                if (lower_cond != nullptr) {
-                    memcpy(lower.data() + offset, lower_cond->rhs_val.raw->data, col.len);
-                    has_lower = true;
-                    lower_inclusive = lower_cond->op == OP_GE;
-                    fill_lower_tail_max = lower_cond->op == OP_GT;
-                } else {
-                    fill_min(lower.data() + offset, col);
-                }
-                if (upper_cond != nullptr) {
-                    memcpy(upper.data() + offset, upper_cond->rhs_val.raw->data, col.len);
-                    has_upper = true;
-                    upper_inclusive = upper_cond->op == OP_LE;
-                    fill_upper_tail_min = upper_cond->op == OP_LT;
-                } else {
-                    fill_max(upper.data() + offset, col);
-                }
-                usable_prefix = false;
-            } else {
-                if (fill_lower_tail_max) {
-                    fill_max(lower.data() + offset, col);
-                } else {
-                    fill_min(lower.data() + offset, col);
-                }
-                if (fill_upper_tail_min) {
-                    fill_min(upper.data() + offset, col);
-                } else {
-                    fill_max(upper.data() + offset, col);
-                }
-                usable_prefix = false;
-            }
-            offset += col.len;
-        }
-
-        auto rids = ih->collect_rids(lower.data(), has_lower, lower_inclusive,
-                                     upper.data(), has_upper, upper_inclusive);
-        std::sort(rids.begin(), rids.end(), rid_less);
-        return rids;
-    }
-
-    bool choose_index_lookup(const std::shared_ptr<ExplainNode> &right, const std::vector<Condition> &join_conds,
-                             TabCol &left_lookup_col, ColMeta &right_lookup_col,
-                             std::shared_ptr<ExplainNode> &right_scan) {
-        auto right_tables = node_tables(right);
-        for (auto &cond : join_conds) {
-            if (cond.op != OP_EQ || cond.is_rhs_val) {
-                continue;
-            }
-            bool lhs_right = right_tables.count(cond.lhs_col.tab_name) > 0;
-            bool rhs_right = right_tables.count(cond.rhs_col.tab_name) > 0;
-            if (lhs_right == rhs_right) {
-                continue;
-            }
-            TabCol candidate_right = lhs_right ? cond.lhs_col : cond.rhs_col;
-            TabCol candidate_left = lhs_right ? cond.rhs_col : cond.lhs_col;
-            auto scan = find_scan_node(right, candidate_right.tab_name);
-            if (scan == nullptr) {
-                continue;
-            }
-            auto &tab = sm_manager_->db_.get_table(scan->real_table);
-            std::vector<std::string> index_cols{candidate_right.col_name};
-            if (!tab.is_index(index_cols)) {
-                continue;
-            }
-            right_scan = scan;
-            right_scan->use_index = true;
-            right_scan->index_col_names = index_cols;
-            left_lookup_col = candidate_left;
-            right_lookup_col = find_col_meta(scan->output_cols, candidate_right);
-            return true;
-        }
-        return false;
-    }
-
-    std::vector<std::unique_ptr<RmRecord>> execute_index_lookup(const std::shared_ptr<ExplainNode> &node,
-                                                                const std::shared_ptr<ExplainNode> &scan_node,
-                                                                const std::vector<Rid> &rids) {
-        if (node->kind == ExplainNode::Kind::Scan) {
-            if (node != scan_node) {
-                return execute(node);
-            }
-            std::vector<std::unique_ptr<RmRecord>> result;
-            auto fh = sm_manager_->fhs_.at(node->real_table).get();
-            for (auto &rid : rids) {
-                node->rows++;
-                result.push_back(fh->get_record(rid, nullptr));
-            }
-            return result;
-        }
-        if (node->kind == ExplainNode::Kind::Filter) {
-            auto input = execute_index_lookup(node->children[0], scan_node, rids);
-            std::vector<std::unique_ptr<RmRecord>> result;
-            for (auto &rec : input) {
-                if (record_satisfies_conds(rec.get(), node->children[0]->output_cols, node->conditions)) {
-                    node->rows++;
-                    result.push_back(std::move(rec));
-                }
-            }
-            return result;
-        }
-        if (node->kind == ExplainNode::Kind::Project) {
-            auto input = execute_index_lookup(node->children[0], scan_node, rids);
-            node->rows += input.size();
-            if (node->project_all) {
-                return input;
-            }
-            std::vector<std::unique_ptr<RmRecord>> result;
-            for (auto &rec : input) {
-                auto projected = std::make_unique<RmRecord>(node->tuple_len);
-                for (auto &col : node->output_cols) {
-                    auto it = std::find_if(node->children[0]->output_cols.begin(), node->children[0]->output_cols.end(),
-                                           [&](const ColMeta &src) {
-                                               return src.tab_name == col.tab_name && src.name == col.name;
-                                           });
-                    memcpy(projected->data + col.offset, rec->data + it->offset, col.len);
-                }
-                result.push_back(std::move(projected));
-            }
-            return result;
-        }
-        return execute(node);
     }
 
     std::set<std::string> needed_cols_for_table(const std::shared_ptr<Query> &query, const std::string &table) {
@@ -904,11 +621,7 @@ class ExplainAnalyzeRunner {
     void format(const std::shared_ptr<ExplainNode> &node, int depth, std::ostringstream &os) {
         os << std::string(depth, '\t');
         if (node->kind == ExplainNode::Kind::Scan) {
-            os << "Scan(table=" << node->real_table << ", type=" << (node->use_index ? "IndexScan" : "SeqScan");
-            if (node->use_index) {
-                os << ", using_index=(" << join_list(node->index_col_names) << ")";
-            }
-            os << ", rows=" << node->rows << ")\n";
+            os << "Scan(table=" << node->real_table << ", type=SeqScan, rows=" << node->rows << ")\n";
         } else if (node->kind == ExplainNode::Kind::Filter) {
             os << "Filter(condition=[" << join_list(sorted_condition_strings(node->conditions)) << "], rows="
                << node->rows << ")\n";
