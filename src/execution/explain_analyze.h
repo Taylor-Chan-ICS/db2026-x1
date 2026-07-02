@@ -683,6 +683,98 @@ class ExplainAnalyzeRunner {
         return root;
     }
 
+    std::shared_ptr<ExplainNode> build_greedy_join_tree(std::vector<std::shared_ptr<ExplainNode>> leaves,
+                                                        std::vector<Condition> &join_conds) {
+        auto table_signature = [&](const std::shared_ptr<ExplainNode> &node) {
+            auto tables = node_tables(node);
+            return join_list(std::vector<std::string>(tables.begin(), tables.end()));
+        };
+        auto conds_between = [&](const std::set<std::string> &left, const std::set<std::string> &right,
+                                 const std::vector<Condition> &conds_src) {
+            std::vector<Condition> conds;
+            for (auto &cond : conds_src) {
+                if (condition_connects_sets(cond, left, right)) {
+                    conds.push_back(cond);
+                }
+            }
+            return conds;
+        };
+
+        const size_t n = leaves.size();
+        std::vector<size_t> leaf_rows(n, 0);
+        for (size_t i = 0; i < n; ++i) {
+            leaf_rows[i] = estimate_node_rows(leaves[i]);
+        }
+
+        size_t start = 0;
+        for (size_t i = 1; i < n; ++i) {
+            if (leaf_rows[i] < leaf_rows[start] ||
+                (leaf_rows[i] == leaf_rows[start] && table_signature(leaves[i]) < table_signature(leaves[start]))) {
+                start = i;
+            }
+        }
+
+        std::vector<bool> used(n, false);
+        used[start] = true;
+        size_t used_count = 1;
+        auto root = leaves[start];
+        std::vector<Condition> remaining = join_conds;
+
+        while (used_count < n) {
+            auto joined_tables = node_tables(root);
+            size_t best = n;
+            std::vector<Condition> best_conds;
+            size_t best_leaf_rows = std::numeric_limits<size_t>::max();
+            bool best_connected = false;
+            std::string best_sig;
+
+            for (size_t i = 0; i < n; ++i) {
+                if (used[i]) {
+                    continue;
+                }
+                auto right_tables = node_tables(leaves[i]);
+                auto conds = conds_between(joined_tables, right_tables, remaining);
+                bool connected = !conds.empty();
+                auto sig = table_signature(leaves[i]);
+
+                bool choose = false;
+                if (best == n) {
+                    choose = true;
+                } else if (connected != best_connected) {
+                    choose = connected;
+                } else if (conds.size() != best_conds.size()) {
+                    choose = conds.size() > best_conds.size();
+                } else if (leaf_rows[i] != best_leaf_rows) {
+                    choose = leaf_rows[i] < best_leaf_rows;
+                } else {
+                    choose = sig < best_sig;
+                }
+
+                if (choose) {
+                    best = i;
+                    best_conds = std::move(conds);
+                    best_leaf_rows = leaf_rows[i];
+                    best_connected = connected;
+                    best_sig = std::move(sig);
+                }
+            }
+
+            if (best == n) {
+                throw InternalError("Cannot build explain analyze join tree");
+            }
+
+            auto right_tables = node_tables(leaves[best]);
+            auto conds_for_join = pop_join_conditions(remaining, joined_tables, right_tables);
+            root = make_join(root, leaves[best], conds_for_join);
+            append_residual_join_conditions(root, remaining);
+            used[best] = true;
+            ++used_count;
+        }
+
+        join_conds = std::move(remaining);
+        return root;
+    }
+
     std::shared_ptr<ExplainNode> build_tree(const std::shared_ptr<Query> &query) {
         std::vector<Condition> single_conds;
         std::vector<Condition> join_conds;
@@ -741,7 +833,7 @@ class ExplainAnalyzeRunner {
                 append_residual_join_conditions(root, join_conds);
             }
         } else {
-            root = build_optimized_join_tree(leaves, join_conds);
+            root = build_greedy_join_tree(leaves, join_conds);
         }
 
         std::vector<TabCol> root_cols = query->cols;
