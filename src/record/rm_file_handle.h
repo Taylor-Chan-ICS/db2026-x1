@@ -66,6 +66,9 @@ class RmFileHandle {
 
     RmFileHdr get_file_hdr() { return file_hdr_; }
     int GetFd() { return fd_; }
+    void flush_file_hdr() {
+        disk_manager_->write_page(fd_, RM_FILE_HDR_PAGE, reinterpret_cast<char *>(&file_hdr_), sizeof(file_hdr_));
+    }
 
     /* 鍒ゆ柇鎸囧畾浣嶇疆涓婃槸鍚﹀凡缁忓瓨鍦ㄤ竴鏉¤褰曪紝閫氳繃Bitmap鏉ュ垽鏂?*/
     bool is_record(const Rid &rid) const {
@@ -80,6 +83,14 @@ class RmFileHandle {
     Rid insert_record(char *buf, Context *context);
 
     Rid insert_record_with_log(char *buf, Context *context, const std::string &tab_name);
+
+    RmPageHandle create_insert_page_handle();
+
+    Rid insert_record_to_page(RmPageHandle &page_handle, char *buf);
+
+    bool is_insert_page_full(const RmPageHandle &page_handle) const;
+
+    void unpin_insert_page(RmPageHandle &page_handle, bool is_dirty);
 
     void insert_record(const Rid &rid, char *buf);
 

@@ -10,8 +10,11 @@ See the Mulan PSL v2 for more details. */
 
 #include "execution_manager.h"
 
+#include <charconv>
 #include <fstream>
+#include <optional>
 #include <sstream>
+#include <string_view>
 
 #include "executor_delete.h"
 #include "executor_index_scan.h"
@@ -179,41 +182,114 @@ void QlManager::run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Co
 }
 
 namespace {
-std::vector<std::string> SplitCsvLine(const std::string &line) {
-    std::vector<std::string> fields;
-    std::string field;
-    bool in_quotes = false;
-    for (size_t i = 0; i < line.size(); ++i) {
-        char ch = line[i];
-        if (ch == '"') {
-            if (in_quotes && i + 1 < line.size() && line[i + 1] == '"') {
-                field.push_back('"');
-                ++i;
-            } else {
-                in_quotes = !in_quotes;
-            }
-        } else if (ch == ',' && !in_quotes) {
-            fields.push_back(field);
-            field.clear();
-        } else {
-            field.push_back(ch);
-        }
+bool ReadCsvField(const std::string &line, size_t &pos, std::string &scratch, std::string_view &field) {
+    if (pos > line.size()) {
+        return false;
     }
-    fields.push_back(field);
-    return fields;
+    scratch.clear();
+    if (pos == line.size()) {
+        field = std::string_view();
+        pos = line.size() + 1;
+        return true;
+    }
+
+    if (line[pos] == '"') {
+        ++pos;
+        while (pos < line.size()) {
+            char ch = line[pos++];
+            if (ch == '"') {
+                if (pos < line.size() && line[pos] == '"') {
+                    scratch.push_back('"');
+                    ++pos;
+                    continue;
+                }
+                break;
+            }
+            scratch.push_back(ch);
+        }
+        while (pos < line.size() && line[pos] != ',') {
+            if (line[pos] != ' ' && line[pos] != '\t') {
+                throw RMDBError("Invalid CSV quoted field");
+            }
+            ++pos;
+        }
+        if (pos < line.size() && line[pos] == ',') {
+            ++pos;
+        } else {
+            pos = line.size() + 1;
+        }
+        field = std::string_view(scratch.data(), scratch.size());
+        return true;
+    }
+
+    size_t start = pos;
+    while (pos < line.size() && line[pos] != ',') {
+        ++pos;
+    }
+    size_t end = pos;
+    if (pos < line.size() && line[pos] == ',') {
+        ++pos;
+    } else {
+        pos = line.size() + 1;
+    }
+    field = std::string_view(line.data() + start, end - start);
+    return true;
 }
 
-Value CsvFieldToValue(const std::string &field, const ColMeta &col) {
-    Value value;
+void CopyCsvFieldToRecord(std::string_view field, const ColMeta &col, char *dest) {
     if (col.type == TYPE_INT) {
-        value.set_int(std::stoi(field));
+        int value = 0;
+        auto res = std::from_chars(field.data(), field.data() + field.size(), value);
+        if (res.ec != std::errc() || res.ptr != field.data() + field.size()) {
+            throw RMDBError("Invalid CSV int value");
+        }
+        memcpy(dest, &value, sizeof(value));
     } else if (col.type == TYPE_FLOAT) {
-        value.set_float(std::stof(field));
+        float value = 0;
+        auto res = std::from_chars(field.data(), field.data() + field.size(), value);
+        if (res.ec != std::errc() || res.ptr != field.data() + field.size()) {
+            throw RMDBError("Invalid CSV float value");
+        }
+        memcpy(dest, &value, sizeof(value));
     } else {
-        value.set_str(field);
+        if (field.size() > static_cast<size_t>(col.len)) {
+            throw StringOverflowError();
+        }
+        memset(dest, 0, col.len);
+        memcpy(dest, field.data(), field.size());
     }
-    value.init_raw(col.len);
-    return value;
+}
+
+void MakeIndexKeyInto(const IndexMeta &index, const char *record_data, std::vector<char> &key) {
+    if (static_cast<int>(key.size()) != index.col_tot_len) {
+        key.resize(index.col_tot_len);
+    }
+    int offset = 0;
+    for (auto &col : index.cols) {
+        memcpy(key.data() + offset, record_data + col.offset, col.len);
+        offset += col.len;
+    }
+}
+
+bool CsvLineMatchesHeader(const std::string &line, const std::vector<ColMeta> &cols) {
+    size_t pos = 0;
+    std::string scratch;
+    for (size_t i = 0; i < cols.size(); ++i) {
+        std::string_view field;
+        if (!ReadCsvField(line, pos, scratch, field)) {
+            return false;
+        }
+        if (i == 0 && field.size() >= 3 &&
+            static_cast<unsigned char>(field[0]) == 0xef &&
+            static_cast<unsigned char>(field[1]) == 0xbb &&
+            static_cast<unsigned char>(field[2]) == 0xbf) {
+            field.remove_prefix(3);
+        }
+        if (field != cols[i].name) {
+            return false;
+        }
+    }
+    return pos > line.size();
 }
 }  // namespace
 
@@ -235,49 +311,98 @@ void QlManager::load_data(std::shared_ptr<Plan> plan, Context *context) {
     RmFileHandle *fh = sm_manager_->fhs_.at(x->tab_name_).get();
     bool old_skip_wal_flush = context->skip_wal_flush_;
     context->skip_wal_flush_ = true;
+    bool bulk_load = context->txn_ == nullptr || !context->txn_->get_txn_mode();
 
     std::string line;
+    std::string field_scratch;
+    std::vector<char> rec_buf(fh->get_file_hdr().record_size);
+    std::vector<std::vector<char>> index_keys(tab.indexes.size());
+    std::vector<IxIndexHandle *> index_handles;
+    index_handles.reserve(tab.indexes.size());
+    for (auto &index : tab.indexes) {
+        auto name = sm_manager_->get_ix_manager()->get_index_name(x->tab_name_, index.cols);
+        index_handles.push_back(sm_manager_->ihs_.at(name).get());
+    }
+
+    std::optional<RmPageHandle> insert_page;
     size_t loaded = 0;
-    while (std::getline(input, line)) {
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
-        }
-        if (line.empty()) {
-            continue;
-        }
-        auto fields = SplitCsvLine(line);
-        if (fields.size() != tab.cols.size()) {
-            context->skip_wal_flush_ = old_skip_wal_flush;
-            throw InvalidValueCountError();
-        }
+    bool checked_header = false;
+    try {
+        while (std::getline(input, line)) {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (line.empty()) {
+                continue;
+            }
+            if (!checked_header) {
+                checked_header = true;
+                if (CsvLineMatchesHeader(line, tab.cols)) {
+                    continue;
+                }
+            }
 
-        RmRecord rec(fh->get_file_hdr().record_size);
-        for (size_t i = 0; i < fields.size(); ++i) {
-            Value val = CsvFieldToValue(fields[i], tab.cols[i]);
-            memcpy(rec.data + tab.cols[i].offset, val.raw->data, tab.cols[i].len);
-        }
+            size_t pos = 0;
+            for (size_t i = 0; i < tab.cols.size(); ++i) {
+                std::string_view field;
+                if (!ReadCsvField(line, pos, field_scratch, field)) {
+                    throw InvalidValueCountError();
+                }
+                CopyCsvFieldToRecord(field, tab.cols[i], rec_buf.data() + tab.cols[i].offset);
+            }
+            if (pos <= line.size()) {
+                throw InvalidValueCountError();
+            }
 
-        for (auto &index : tab.indexes) {
-            auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(x->tab_name_, index.cols)).get();
-            auto key = SmManager::make_index_key(index, rec.data);
-            std::vector<Rid> existing;
-            if (ih->get_value(key.data(), &existing, context->txn_)) {
-                context->skip_wal_flush_ = old_skip_wal_flush;
-                throw RMDBError("Duplicate key violates unique index");
+            for (size_t i = 0; i < tab.indexes.size(); ++i) {
+                MakeIndexKeyInto(tab.indexes[i], rec_buf.data(), index_keys[i]);
+                std::vector<Rid> existing;
+                if (index_handles[i]->get_value(index_keys[i].data(), &existing, context->txn_)) {
+                    throw RMDBError("Duplicate key violates unique index");
+                }
+            }
+
+            if (!insert_page.has_value()) {
+                insert_page = fh->create_insert_page_handle();
+            }
+
+            std::unique_ptr<RmRecord> txn_rec;
+            if (!bulk_load && context->txn_ != nullptr) {
+                txn_rec = std::make_unique<RmRecord>(fh->get_file_hdr().record_size, rec_buf.data());
+                txn_mgr_->check_insert_write_conflict(x->tab_name_, txn_rec.get(), context);
+            }
+
+            Rid rid = fh->insert_record_to_page(*insert_page, rec_buf.data());
+            if (txn_rec != nullptr) {
+                context->txn_->append_write_record(new WriteRecord(WType::INSERT_TUPLE, x->tab_name_, rid));
+                txn_mgr_->before_write(x->tab_name_, rid, nullptr, txn_rec.get(), true, context);
+            }
+            for (size_t i = 0; i < tab.indexes.size(); ++i) {
+                index_handles[i]->insert_entry(index_keys[i].data(), rid, context->txn_);
+            }
+            if (txn_rec != nullptr) {
+                txn_mgr_->record_write(x->tab_name_, rid, txn_rec.get(), false, context);
+            }
+
+            ++loaded;
+            if (fh->is_insert_page_full(*insert_page)) {
+                fh->unpin_insert_page(*insert_page, true);
+                insert_page.reset();
             }
         }
-
-        Rid rid = fh->insert_record(rec.data, context);
-        for (auto &index : tab.indexes) {
-            auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(x->tab_name_, index.cols)).get();
-            auto key = SmManager::make_index_key(index, rec.data);
-            ih->insert_entry(key.data(), rid, context->txn_);
+    } catch (...) {
+        if (insert_page.has_value()) {
+            fh->unpin_insert_page(*insert_page, true);
         }
-        txn_mgr_->record_write(x->tab_name_, rid, &rec, false, context);
-        ++loaded;
+        context->skip_wal_flush_ = old_skip_wal_flush;
+        throw;
+    }
+    if (insert_page.has_value()) {
+        fh->unpin_insert_page(*insert_page, true);
     }
 
     context->skip_wal_flush_ = old_skip_wal_flush;
+    fh->flush_file_hdr();
     sm_manager_->get_bpm()->flush_all_pages(fh->GetFd());
     for (auto &index : tab.indexes) {
         auto name = sm_manager_->get_ix_manager()->get_index_name(x->tab_name_, index.cols);
