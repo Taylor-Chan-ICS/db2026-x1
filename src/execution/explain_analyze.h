@@ -206,9 +206,6 @@ class ExplainAnalyzeRunner {
         auto node = std::make_shared<ExplainNode>();
         node->kind = ExplainNode::Kind::Filter;
         node->conditions = std::move(conds);
-        if (child->kind == ExplainNode::Kind::Scan) {
-            choose_filter_index(child, node->conditions);
-        }
         node->children.push_back(std::move(child));
         node->output_cols = node->children[0]->output_cols;
         node->tuple_len = node->children[0]->tuple_len;
@@ -761,13 +758,7 @@ class ExplainAnalyzeRunner {
             return result;
         }
         if (node->kind == ExplainNode::Kind::Filter) {
-            std::vector<std::unique_ptr<RmRecord>> input;
-            if (node->children[0]->kind == ExplainNode::Kind::Scan && node->children[0]->use_index) {
-                auto rids = collect_filter_index_rids(node->children[0], node->conditions);
-                input = execute_index_lookup(node->children[0], node->children[0], rids);
-            } else {
-                input = execute(node->children[0]);
-            }
+            auto input = execute(node->children[0]);
             std::vector<std::unique_ptr<RmRecord>> result;
             for (auto &rec : input) {
                 if (record_satisfies_conds(rec.get(), node->children[0]->output_cols, node->conditions)) {
