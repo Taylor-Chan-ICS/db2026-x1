@@ -35,6 +35,7 @@ typedef enum PlanTag{
     T_SetKnob,
     T_SetIsolation,
     T_ExplainAnalyze,
+    T_Load,
     T_Insert,
     T_Update,
     T_Delete,
@@ -83,7 +84,7 @@ class ScanPlan : public Plan
         }
         ~ScanPlan(){}
         // 以下变量同ScanExecutor中的变量
-        std::string tab_name_;                     
+        std::string tab_name_;
         std::string real_tab_name_;
         std::vector<ColMeta> cols_;                
         std::vector<Condition> conds_;             
@@ -186,7 +187,7 @@ class SortPlan : public Plan
         std::shared_ptr<Plan> subplan_;
         std::vector<OrderByInfo> order_by_;
         int limit_;
-        
+
 };
 
 // dml语句，包括insert; delete; update; select语句　
@@ -273,6 +274,18 @@ class ExplainAnalyzePlan : public Plan
             query_ = std::move(query);
         }
         std::shared_ptr<Query> query_;
+};
+
+class LoadPlan : public Plan
+{
+    public:
+        LoadPlan(std::string file_name, std::string tab_name) {
+            Plan::tag = T_Load;
+            file_name_ = std::move(file_name);
+            tab_name_ = std::move(tab_name);
+        }
+        std::string file_name_;
+        std::string tab_name_;
 };
 
 class plannerInfo{

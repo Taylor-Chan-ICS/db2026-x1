@@ -21,14 +21,14 @@ using namespace ast;
 %define parse.error verbose
 
 // keywords
-%token SHOW TABLES CREATE TABLE DROP DESC INSERT INTO VALUES DELETE FROM AS COUNT MAX MIN SUM AVG GROUP HAVING LIMIT UNION ASC ORDER BY STATIC_CHECKPOINT
+%token SHOW TABLES CREATE TABLE DROP DESC INSERT INTO VALUES DELETE FROM AS COUNT MAX MIN SUM AVG GROUP HAVING LIMIT UNION ASC ORDER BY STATIC_CHECKPOINT LOAD OUTPUT_FILE
 WHERE UPDATE SET SELECT INT CHAR FLOAT INDEX AND JOIN ON EXPLAIN ANALYZE EXIT HELP TXN_BEGIN TXN_COMMIT TXN_ABORT TXN_ROLLBACK ORDER_BY ENABLE_NESTLOOP ENABLE_SORTMERGE
 TRANSACTION ISOLATION LEVEL SNAPSHOT SERIALIZABLE
 // non-keywords
 %token LEQ NEQ GEQ T_EOF
 
 // type-specific tokens
-%token <sv_str> IDENTIFIER VALUE_STRING
+%token <sv_str> IDENTIFIER VALUE_STRING PATH
 %token <sv_int> VALUE_INT
 %token <sv_float> VALUE_FLOAT
 %token <sv_bool> VALUE_BOOL
@@ -67,6 +67,12 @@ start:
         stmt ';'
     {
         parse_tree = $1;
+        YYACCEPT;
+    }
+    |   SET OUTPUT_FILE VALUE_BOOL
+    {
+        ast::SetKnobType type = ast::SetKnobType::OutputFile;
+        parse_tree = std::make_shared<SetStmt>(type, $3);
         YYACCEPT;
     }
     |   HELP
@@ -129,6 +135,11 @@ setStmt:
     {
         $$ = std::make_shared<SetStmt>($2, $4);
     }
+    |   SET OUTPUT_FILE VALUE_BOOL
+    {
+        ast::SetKnobType type = ast::SetKnobType::OutputFile;
+        $$ = std::make_shared<SetStmt>(type, $3);
+    }
     |   SET TRANSACTION ISOLATION LEVEL SNAPSHOT ISOLATION
     {
         $$ = std::make_shared<SetTransactionIsolation>(false);
@@ -170,6 +181,10 @@ dml:
         INSERT INTO tbName VALUES '(' valueList ')'
     {
         $$ = std::make_shared<InsertStmt>($3, $6);
+    }
+    |   LOAD PATH INTO tbName
+    {
+        $$ = std::make_shared<LoadStmt>($2, $4);
     }
     |   DELETE FROM tbName optWhereClause
     {
@@ -521,9 +536,9 @@ tableRef:
     ;
 
 opt_order_clause:
-    ORDER BY order_clauses      
-    { 
-        $$ = $3; 
+    ORDER BY order_clauses
+    {
+        $$ = $3;
     }
     |   /* epsilon */ { $$ = {}; }
     ;
@@ -550,7 +565,7 @@ opt_asc_desc:
     ASC          { $$ = OrderBy_ASC;     }
     |  DESC      { $$ = OrderBy_DESC;    }
     |       { $$ = OrderBy_DEFAULT; }
-    ;    
+    ;
 
 opt_group_clause:
     GROUP BY group_clause

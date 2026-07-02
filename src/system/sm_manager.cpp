@@ -15,6 +15,7 @@ See the Mulan PSL v2 for more details. */
 
 #include <fstream>
 
+#include "common/config.h"
 #include "index/ix.h"
 #include "record/rm.h"
 #include "record/rm_scan.h"
@@ -159,8 +160,10 @@ void SmManager::close_db() {
  */
 void SmManager::show_tables(Context* context) {
     std::fstream outfile;
-    outfile.open("output.txt", std::ios::out | std::ios::app);
-    outfile << "| Tables |\n";
+    if (output_file_enabled.load()) {
+        outfile.open("output.txt", std::ios::out | std::ios::app);
+        outfile << "| Tables |\n";
+    }
     RecordPrinter printer(1);
     printer.print_separator(context);
     printer.print_record({"Tables"}, context);
@@ -168,10 +171,14 @@ void SmManager::show_tables(Context* context) {
     for (auto &entry : db_.tabs_) {
         auto &tab = entry.second;
         printer.print_record({tab.name}, context);
-        outfile << "| " << tab.name << " |\n";
+        if (output_file_enabled.load()) {
+            outfile << "| " << tab.name << " |\n";
+        }
     }
     printer.print_separator(context);
-    outfile.close();
+    if (outfile.is_open()) {
+        outfile.close();
+    }
 }
 
 /**
@@ -269,7 +276,9 @@ void SmManager::show_index(const std::string& tab_name, Context* context) {
     }
     TabMeta &tab = db_.get_table(tab_name);
     std::fstream outfile;
-    outfile.open("output.txt", std::ios::out | std::ios::app);
+    if (output_file_enabled.load()) {
+        outfile.open("output.txt", std::ios::out | std::ios::app);
+    }
     for (auto &index : tab.indexes) {
         std::string cols = "(";
         for (int i = 0; i < index.col_num; ++i) {
@@ -282,9 +291,13 @@ void SmManager::show_index(const std::string& tab_name, Context* context) {
         std::string line = "| " + tab_name + " | unique | " + cols + " |\n";
         memcpy(context->data_send_ + *(context->offset_), line.c_str(), line.size());
         *(context->offset_) += line.size();
-        outfile << line;
+        if (output_file_enabled.load()) {
+            outfile << line;
+        }
     }
-    outfile.close();
+    if (outfile.is_open()) {
+        outfile.close();
+    }
 }
 
 /**

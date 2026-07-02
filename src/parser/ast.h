@@ -45,7 +45,7 @@ enum AggType {
 };
 
 enum SetKnobType {
-    EnableNestLoop, EnableSortMerge
+    EnableNestLoop, EnableSortMerge, OutputFile
 };
 
 // Base class for tree nodes
@@ -286,7 +286,7 @@ struct SelectStmt : public TreeNode {
     std::vector<std::shared_ptr<BinaryExpr>> having_conds;
     std::vector<std::shared_ptr<JoinExpr>> jointree;
 
-    
+
     bool has_sort;
     std::vector<std::shared_ptr<OrderBy>> orders;
     int limit;
@@ -306,6 +306,14 @@ struct SelectStmt : public TreeNode {
             orders(std::move(orders_)), limit(limit_), has_limit(has_limit_) {
                 has_sort = !orders.empty();
             }
+};
+
+struct LoadStmt : public TreeNode {
+    std::string file_name;
+    std::string tab_name;
+
+    LoadStmt(std::string file_name_, std::string tab_name_) :
+            file_name(std::move(file_name_)), tab_name(std::move(tab_name_)) {}
 };
 
 struct ExplainAnalyze : public TreeNode {

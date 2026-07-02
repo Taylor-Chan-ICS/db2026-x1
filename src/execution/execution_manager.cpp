@@ -10,6 +10,9 @@ See the Mulan PSL v2 for more details. */
 
 #include "execution_manager.h"
 
+#include <fstream>
+#include <sstream>
+
 #include "executor_delete.h"
 #include "executor_index_scan.h"
 #include "executor_insert.h"
@@ -158,6 +161,10 @@ void QlManager::run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Co
             }
             break;
         }
+        case ast::SetKnobType::OutputFile: {
+            output_file_enabled.store(x->bool_value_);
+            break;
+        }
         default: {
             throw RMDBError("Not implemented!\n");
             break;
@@ -166,7 +173,119 @@ void QlManager::run_cmd_utility(std::shared_ptr<Plan> plan, txn_id_t *txn_id, Co
     } else if(auto x = std::dynamic_pointer_cast<SetIsolationPlan>(plan)) {
         context->session_serializable_ = x->serializable_;
         txn_mgr_->set_default_serializable(x->serializable_);
+    } else if (std::dynamic_pointer_cast<LoadPlan>(plan)) {
+        load_data(plan, context);
     }
+}
+
+namespace {
+std::vector<std::string> SplitCsvLine(const std::string &line) {
+    std::vector<std::string> fields;
+    std::string field;
+    bool in_quotes = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        char ch = line[i];
+        if (ch == '"') {
+            if (in_quotes && i + 1 < line.size() && line[i + 1] == '"') {
+                field.push_back('"');
+                ++i;
+            } else {
+                in_quotes = !in_quotes;
+            }
+        } else if (ch == ',' && !in_quotes) {
+            fields.push_back(field);
+            field.clear();
+        } else {
+            field.push_back(ch);
+        }
+    }
+    fields.push_back(field);
+    return fields;
+}
+
+Value CsvFieldToValue(const std::string &field, const ColMeta &col) {
+    Value value;
+    if (col.type == TYPE_INT) {
+        value.set_int(std::stoi(field));
+    } else if (col.type == TYPE_FLOAT) {
+        value.set_float(std::stof(field));
+    } else {
+        value.set_str(field);
+    }
+    value.init_raw(col.len);
+    return value;
+}
+}  // namespace
+
+void QlManager::load_data(std::shared_ptr<Plan> plan, Context *context) {
+    auto x = std::dynamic_pointer_cast<LoadPlan>(plan);
+    if (x == nullptr) {
+        throw InternalError("Unexpected load plan");
+    }
+    if (!sm_manager_->db_.is_table(x->tab_name_)) {
+        throw TableNotFoundError(x->tab_name_);
+    }
+
+    std::ifstream input(x->file_name_);
+    if (!input.is_open()) {
+        throw RMDBError("Cannot open load file: " + x->file_name_);
+    }
+
+    TabMeta tab = sm_manager_->db_.get_table(x->tab_name_);
+    RmFileHandle *fh = sm_manager_->fhs_.at(x->tab_name_).get();
+    bool old_skip_wal_flush = context->skip_wal_flush_;
+    context->skip_wal_flush_ = true;
+
+    std::string line;
+    size_t loaded = 0;
+    while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty()) {
+            continue;
+        }
+        auto fields = SplitCsvLine(line);
+        if (fields.size() != tab.cols.size()) {
+            context->skip_wal_flush_ = old_skip_wal_flush;
+            throw InvalidValueCountError();
+        }
+
+        RmRecord rec(fh->get_file_hdr().record_size);
+        for (size_t i = 0; i < fields.size(); ++i) {
+            Value val = CsvFieldToValue(fields[i], tab.cols[i]);
+            memcpy(rec.data + tab.cols[i].offset, val.raw->data, tab.cols[i].len);
+        }
+
+        for (auto &index : tab.indexes) {
+            auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(x->tab_name_, index.cols)).get();
+            auto key = SmManager::make_index_key(index, rec.data);
+            std::vector<Rid> existing;
+            if (ih->get_value(key.data(), &existing, context->txn_)) {
+                context->skip_wal_flush_ = old_skip_wal_flush;
+                throw RMDBError("Duplicate key violates unique index");
+            }
+        }
+
+        Rid rid = fh->insert_record(rec.data, context);
+        for (auto &index : tab.indexes) {
+            auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(x->tab_name_, index.cols)).get();
+            auto key = SmManager::make_index_key(index, rec.data);
+            ih->insert_entry(key.data(), rid, context->txn_);
+        }
+        txn_mgr_->record_write(x->tab_name_, rid, &rec, false, context);
+        ++loaded;
+    }
+
+    context->skip_wal_flush_ = old_skip_wal_flush;
+    sm_manager_->get_bpm()->flush_all_pages(fh->GetFd());
+    for (auto &index : tab.indexes) {
+        auto name = sm_manager_->get_ix_manager()->get_index_name(x->tab_name_, index.cols);
+        auto ih = sm_manager_->ihs_.at(name).get();
+        sm_manager_->get_bpm()->flush_all_pages(ih->GetFd());
+    }
+
+    (void)loaded;
 }
 
 // 鎵цselect璇彞锛宻elect璇彞鐨勮緭鍑洪櫎浜嗛渶瑕佽繑鍥炲鎴风澶栵紝杩橀渶瑕佸啓鍏utput.txt鏂囦欢涓?
@@ -191,12 +310,14 @@ void QlManager::select_from(std::unique_ptr<AbstractExecutor> executorTreeRoot, 
     rec_printer.print_separator(context);
     // print header into file
     std::fstream outfile;
-    outfile.open("output.txt", std::ios::out | std::ios::app);
-    outfile << "|";
-    for(int i = 0; i < captions.size(); ++i) {
-        outfile << " " << captions[i] << " |";
+    if (output_file_enabled.load()) {
+        outfile.open("output.txt", std::ios::out | std::ios::app);
+        outfile << "|";
+        for(int i = 0; i < captions.size(); ++i) {
+            outfile << " " << captions[i] << " |";
+        }
+        outfile << "\n";
     }
-    outfile << "\n";
 
     // Print records
     size_t num_rec = 0;
@@ -220,14 +341,18 @@ void QlManager::select_from(std::unique_ptr<AbstractExecutor> executorTreeRoot, 
         // print record into buffer
         rec_printer.print_record(columns, context);
         // print record into file
-        outfile << "|";
-        for(int i = 0; i < columns.size(); ++i) {
-            outfile << " " << columns[i] << " |";
+        if (output_file_enabled.load()) {
+            outfile << "|";
+            for(int i = 0; i < columns.size(); ++i) {
+                outfile << " " << columns[i] << " |";
+            }
+            outfile << "\n";
         }
-        outfile << "\n";
         num_rec++;
     }
-    outfile.close();
+    if (outfile.is_open()) {
+        outfile.close();
+    }
     // Print footer into buffer
     rec_printer.print_separator(context);
     // Print record count into buffer
@@ -249,8 +374,10 @@ void QlManager::explain_analyze(std::shared_ptr<Plan> plan, Context *context) {
     memcpy(context->data_send_ + *(context->offset_), output.c_str(), output.size());
     *(context->offset_) += output.size();
 
-    std::fstream outfile;
-    outfile.open("output.txt", std::ios::out | std::ios::app);
-    outfile << output;
-    outfile.close();
+    if (output_file_enabled.load()) {
+        std::fstream outfile;
+        outfile.open("output.txt", std::ios::out | std::ios::app);
+        outfile << output;
+        outfile.close();
+    }
 }
