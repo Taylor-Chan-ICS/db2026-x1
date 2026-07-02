@@ -228,6 +228,8 @@ class IxIndexHandle {
 
     size_t memory_size() const { return mem_index_ == nullptr ? 0 : mem_index_->size(); }
 
+    int GetFd() const { return fd_; }
+
    private:
     // 辅助函数
     void update_root_page_no(page_id_t root) { file_hdr_->root_page_ = root; }

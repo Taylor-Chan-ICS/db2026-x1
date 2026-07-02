@@ -32,6 +32,7 @@ See the Mulan PSL v2 for more details. */
 #define MAX_CONN_LIMIT 8
 
 static bool should_exit = false;
+std::atomic<bool> output_file_enabled{true};
 
 // 构建全局所需的管理器对象
 auto disk_manager = std::make_unique<DiskManager>();
@@ -135,6 +136,7 @@ void *client_handler(void *sock_fd) {
         // 开启事务，初始化系统所需的上下文信息（包括事务对象指针、锁管理器指针、日志管理器指针、存放结果的buffer、记录结果长度的变量）
         Context *context = new Context(lock_manager.get(), log_manager.get(), nullptr, data_send, &offset);
         context->session_serializable_ = session_serializable;
+        context->skip_wal_flush_ = true;
         bool static_checkpoint_request = IsStaticCheckpointSql(data_recv);
         std::unique_lock<std::shared_mutex> checkpoint_unique_lock(checkpoint_mutex, std::defer_lock);
         std::shared_lock<std::shared_mutex> checkpoint_shared_lock(checkpoint_mutex, std::defer_lock);
@@ -178,9 +180,11 @@ void *client_handler(void *sock_fd) {
                     std::cout << e.GetInfo() << std::endl;
 
                     std::fstream outfile;
-                    outfile.open("output.txt", std::ios::out | std::ios::app);
-                    outfile << str;
-                    outfile.close();
+                    if (output_file_enabled.load()) {
+                        outfile.open("output.txt", std::ios::out | std::ios::app);
+                        outfile << str;
+                        outfile.close();
+                    }
                 } catch (RMDBError &e) {
                     // 遇到异常，需要打印failure到output.txt文件中，并发异常信息返回给客户端
                     std::cerr << e.what() << std::endl;
@@ -192,9 +196,11 @@ void *client_handler(void *sock_fd) {
 
                     // 将报错信息写入output.txt
                     std::fstream outfile;
-                    outfile.open("output.txt",std::ios::out | std::ios::app);
-                    outfile << "failure\n";
-                    outfile.close();
+                    if (output_file_enabled.load()) {
+                        outfile.open("output.txt",std::ios::out | std::ios::app);
+                        outfile << "failure\n";
+                        outfile.close();
+                    }
                 }
             }
         } else {
@@ -204,9 +210,11 @@ void *client_handler(void *sock_fd) {
             offset = str.length();
 
             std::fstream outfile;
-            outfile.open("output.txt", std::ios::out | std::ios::app);
-            outfile << str;
-            outfile.close();
+            if (output_file_enabled.load()) {
+                outfile.open("output.txt", std::ios::out | std::ios::app);
+                outfile << str;
+                outfile.close();
+            }
         }
         if(finish_analyze == false) {
             yy_delete_buffer(buf);

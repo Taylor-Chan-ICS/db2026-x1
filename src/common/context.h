@@ -37,4 +37,5 @@ public:
     int *offset_;
     bool ellipsis_;
     bool session_serializable_;
+    bool skip_wal_flush_ = false;
 };

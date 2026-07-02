@@ -18,6 +18,7 @@ class AggregateExecutor : public AbstractExecutor {
         int count = 0;
         double sum = 0;
         double value = 0;
+        std::string str_value;
     };
 
     struct GroupState {
@@ -78,13 +79,22 @@ class AggregateExecutor : public AbstractExecutor {
         const AggState &state = group.aggs[agg_index(agg)];
         if (agg.type == AGG_COUNT) {
             val.set_int(state.count);
-        } else if ((agg.type == AGG_MAX || agg.type == AGG_MIN || agg.type == AGG_SUM) &&
-                   prev_col(agg.col).type == TYPE_INT) {
+        } else if (agg.type == AGG_MAX || agg.type == AGG_MIN) {
+            auto meta = prev_col(agg.col);
+            if (meta.type == TYPE_INT) {
+                val.set_int(static_cast<int>(state.value));
+            } else if (meta.type == TYPE_FLOAT) {
+                val.set_float(static_cast<float>(state.value));
+            } else {
+                val.set_str(state.str_value);
+            }
+        } else if (agg.type == AGG_SUM && prev_col(agg.col).type == TYPE_INT) {
             val.set_int(static_cast<int>(state.value));
         } else {
             val.set_float(static_cast<float>(agg.type == AGG_AVG && state.count > 0 ? state.sum / state.count : state.value));
         }
-        val.init_raw(val.type == TYPE_INT ? sizeof(int) : sizeof(float));
+        int len = val.type == TYPE_STRING ? prev_col(agg.col).len : (val.type == TYPE_INT ? sizeof(int) : sizeof(float));
+        val.init_raw(len);
         return val;
     }
 
@@ -146,8 +156,10 @@ class AggregateExecutor : public AbstractExecutor {
         if (agg.type == AGG_COUNT) {
             return TYPE_INT;
         }
-        if ((agg.type == AGG_MAX || agg.type == AGG_MIN || agg.type == AGG_SUM) &&
-            prev_col(agg.col).type == TYPE_INT) {
+        if (agg.type == AGG_MAX || agg.type == AGG_MIN) {
+            return prev_col(agg.col).type;
+        }
+        if (agg.type == AGG_SUM && prev_col(agg.col).type == TYPE_INT) {
             return TYPE_INT;
         }
         return TYPE_FLOAT;
@@ -173,7 +185,8 @@ class AggregateExecutor : public AbstractExecutor {
             col.offset = offset;
             if (expr.is_agg) {
                 col.type = agg_output_type(expr.agg);
-                col.len = col.type == TYPE_INT ? sizeof(int) : sizeof(float);
+                col.len = col.type == TYPE_STRING ? prev_col(expr.agg.col).len
+                                                   : (col.type == TYPE_INT ? sizeof(int) : sizeof(float));
             } else {
                 auto meta = prev_col(expr.col);
                 col.type = meta.type;
@@ -217,17 +230,25 @@ class AggregateExecutor : public AbstractExecutor {
                     continue;
                 }
                 auto meta = prev_col(agg.col);
-                double val = meta.type == TYPE_INT
-                                 ? static_cast<double>(*reinterpret_cast<int *>(rec->data + meta.offset))
-                                 : static_cast<double>(*reinterpret_cast<float *>(rec->data + meta.offset));
                 state.count++;
-                state.sum += val;
-                if (!state.seen || (agg.type == AGG_MAX && val > state.value) ||
-                    (agg.type == AGG_MIN && val < state.value)) {
-                    state.value = val;
-                }
-                if (agg.type == AGG_SUM || agg.type == AGG_AVG) {
-                    state.value = state.sum;
+                if (meta.type == TYPE_STRING) {
+                    std::string val(rec->data + meta.offset, strnlen(rec->data + meta.offset, meta.len));
+                    if (!state.seen || (agg.type == AGG_MAX && val > state.str_value) ||
+                        (agg.type == AGG_MIN && val < state.str_value)) {
+                        state.str_value = std::move(val);
+                    }
+                } else {
+                    double val = meta.type == TYPE_INT
+                                     ? static_cast<double>(*reinterpret_cast<int *>(rec->data + meta.offset))
+                                     : static_cast<double>(*reinterpret_cast<float *>(rec->data + meta.offset));
+                    state.sum += val;
+                    if (!state.seen || (agg.type == AGG_MAX && val > state.value) ||
+                        (agg.type == AGG_MIN && val < state.value)) {
+                        state.value = val;
+                    }
+                    if (agg.type == AGG_SUM || agg.type == AGG_AVG) {
+                        state.value = state.sum;
+                    }
                 }
                 state.seen = true;
             }

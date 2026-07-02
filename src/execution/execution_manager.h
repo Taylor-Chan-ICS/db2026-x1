@@ -50,6 +50,8 @@ class QlManager {
 
     void explain_analyze(std::shared_ptr<Plan> plan, Context *context);
 
+    void load_data(std::shared_ptr<Plan> plan, Context *context);
+
    private:
     RecoveryManager *recovery_manager_ = nullptr;
 };

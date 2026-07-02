@@ -139,6 +139,10 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
         for (auto &sv_val : x->vals) {
             query->values.push_back(convert_sv_value(sv_val));
         }
+    } else if (auto x = std::dynamic_pointer_cast<ast::LoadStmt>(parse)) {
+        if (!sm_manager_->db_.is_table(x->tab_name)) {
+            throw TableNotFoundError(x->tab_name);
+        }
     }
     query->parse = explain ? std::static_pointer_cast<ast::TreeNode>(explain) : std::move(parse);
     current_query_.reset();
@@ -314,7 +318,7 @@ AggregateExprInfo Analyze::convert_agg_expr(const std::shared_ptr<ast::AggExpr> 
         if (col == all_cols.end()) {
             throw ColumnNotFoundError(result.col.col_name);
         }
-        if (result.type != AGG_COUNT && col->type == TYPE_STRING) {
+        if ((result.type == AGG_SUM || result.type == AGG_AVG) && col->type == TYPE_STRING) {
             throw RMDBError("Aggregate function requires numeric column");
         }
     }

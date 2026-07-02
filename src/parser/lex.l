@@ -36,12 +36,13 @@ white_space [ \t]+
 new_line "\r"|"\n"|"\r\n"
 sign "+"|"-"
 identifier {alpha}(_|{alpha}|{digit})*
+path_token [^ \t\r\n;]+
 value_int {sign}?{digit}+
 value_float {sign}?{digit}+\.({digit}+)?
 value_string '[^']*'
 single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 
-%x STATE_COMMENT
+%x STATE_COMMENT LOAD_PATH
 
 %%
     /* block comment */
@@ -49,6 +50,13 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 <STATE_COMMENT>"*/" { BEGIN(INITIAL); }
 <STATE_COMMENT>[^*] { /* ignore the text of the comment */ }
 <STATE_COMMENT>\* { /* ignore *'s that aren't part of */ }
+<LOAD_PATH>{white_space} { /* ignore white space before file name */ }
+<LOAD_PATH>{new_line} { /* ignore new line before file name */ }
+<LOAD_PATH>{path_token} {
+    yylval->sv_str = yytext;
+    BEGIN(INITIAL);
+    return PATH;
+}
     /* single line comment */
 "--".* { /* ignore single line comment */ }
     /* white space and new line */
@@ -67,6 +75,7 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 "DROP" { return DROP; }
 "DESC" { return DESC; }
 "INSERT" { return INSERT; }
+"LOAD" { BEGIN(LOAD_PATH); return LOAD; }
 "INTO" { return INTO; }
 "VALUES" { return VALUES; }
 "DELETE" { return DELETE; }
@@ -107,11 +116,19 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 "DESC" { return DESC; }
 "ENABLE_NESTLOOP" { return ENABLE_NESTLOOP; }
 "ENABLE_SORTMERGE" { return ENABLE_SORTMERGE; }
-"TRUE" { 
+"OUTPUT_FILE" {
+    yylval->sv_str = yytext;
+    return OUTPUT_FILE;
+}
+"TRUE" {
     yylval->sv_bool = true;
-    return VALUE_BOOL; 
+    return VALUE_BOOL;
 }
 "FALSE" {
+    yylval->sv_bool = false;
+    return VALUE_BOOL;
+}
+"OFF" {
     yylval->sv_bool = false;
     return VALUE_BOOL;
 }

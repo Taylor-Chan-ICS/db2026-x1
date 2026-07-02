@@ -57,7 +57,9 @@ Rid RmFileHandle::insert_record_with_log(char *buf, Context *context, const std:
         log_record.prev_lsn_ = context->txn_->get_prev_lsn();
         lsn_t lsn = context->log_mgr_->add_log_to_buffer(&log_record);
         context->txn_->set_prev_lsn(lsn);
-        context->log_mgr_->flush_log_to_disk();
+        if (!context->skip_wal_flush_) {
+            context->log_mgr_->flush_log_to_disk();
+        }
     }
 
     memcpy(page_handle.get_slot(slot_no), buf, file_hdr_.record_size);
