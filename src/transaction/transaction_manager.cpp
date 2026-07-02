@@ -52,10 +52,27 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
     txn->set_commit_ts(commit_ts);
     {
         std::lock_guard<std::mutex> lock(mvcc_latch_);
-        for (auto &[key, versions] : versions_) {
-            for (auto &version : versions) {
-                if (version.txn_id == txn->get_transaction_id() && version.commit_ts == INVALID_TS) {
-                    version.commit_ts = commit_ts;
+        auto keys_it = txn_version_keys_.find(txn->get_transaction_id());
+        if (keys_it != txn_version_keys_.end()) {
+            for (auto &key : keys_it->second) {
+                auto version_it = versions_.find(key);
+                if (version_it == versions_.end()) {
+                    continue;
+                }
+                auto &versions = version_it->second;
+                for (auto &version : versions) {
+                    if (version.txn_id == txn->get_transaction_id() && version.commit_ts == INVALID_TS) {
+                        version.commit_ts = commit_ts;
+                    }
+                }
+            }
+        } else {
+            for (auto &[key, versions] : versions_) {
+                (void)key;
+                for (auto &version : versions) {
+                    if (version.txn_id == txn->get_transaction_id() && version.commit_ts == INVALID_TS) {
+                        version.commit_ts = commit_ts;
+                    }
                 }
             }
         }
@@ -343,6 +360,9 @@ void TransactionManager::check_insert_write_conflict(const std::string &tab_name
         return;
     }
     TabMeta &tab = sm_manager_->db_.get_table(tab_name);
+    if (!tab.indexes.empty()) {
+        return;
+    }
     std::lock_guard<std::mutex> lock(mvcc_latch_);
     for (auto &[key, versions] : versions_) {
         if (key.tab_name != tab_name) {
@@ -387,7 +407,9 @@ void TransactionManager::record_write(const std::string &tab_name, const Rid &ri
     version.commit_ts = INVALID_TS;
     version.deleted = deleted;
     version.record = rec == nullptr ? nullptr : std::make_shared<RmRecord>(*rec);
-    versions_[VersionKey{tab_name, rid}].push_back(std::move(version));
+    VersionKey key{tab_name, rid};
+    versions_[key].push_back(std::move(version));
+    txn_version_keys_[txn->get_transaction_id()].push_back(std::move(key));
 }
 
 bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
@@ -430,6 +452,7 @@ void TransactionManager::remove_txn_metadata(txn_id_t txn_id) {
             ++it;
         }
     }
+    txn_version_keys_.erase(txn_id);
     for (auto &[id, txn] : txn_map) {
         txn->rw_in().erase(txn_id);
         txn->rw_out().erase(txn_id);

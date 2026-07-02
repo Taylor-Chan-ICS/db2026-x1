@@ -204,6 +204,7 @@ private:
 
     std::mutex mvcc_latch_;
     std::map<VersionKey, std::vector<VersionRecord>> versions_;
+    std::map<txn_id_t, std::vector<VersionKey>> txn_version_keys_;
     std::vector<PredicateRead> predicate_reads_;
 
     bool add_rw_dependency(txn_id_t reader, txn_id_t writer);

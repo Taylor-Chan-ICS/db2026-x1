@@ -19,25 +19,9 @@ std::unique_ptr<RmRecord> RmFileHandle::get_record(const Rid &rid, Context *cont
 
 Rid RmFileHandle::insert_record(char *buf, Context *context) {
     (void)context;
-    RmPageHandle page_handle = create_page_handle();
-
-    int slot_no = Bitmap::first_bit(false, page_handle.bitmap, file_hdr_.num_records_per_page);
-    if (slot_no == file_hdr_.num_records_per_page) {
-        buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), false);
-        throw InternalError("RmFileHandle::insert_record failed to find free slot");
-    }
-
-    memcpy(page_handle.get_slot(slot_no), buf, file_hdr_.record_size);
-    Bitmap::set(page_handle.bitmap, slot_no);
-    page_handle.page_hdr->num_records++;
-
-    if (page_handle.page_hdr->num_records == file_hdr_.num_records_per_page) {
-        file_hdr_.first_free_page_no = page_handle.page_hdr->next_free_page_no;
-        page_handle.page_hdr->next_free_page_no = RM_NO_PAGE;
-    }
-
-    Rid rid{page_handle.page->get_page_id().page_no, slot_no};
-    buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), true);
+    RmPageHandle page_handle = create_insert_page_handle();
+    Rid rid = insert_record_to_page(page_handle, buf);
+    unpin_insert_page(page_handle, true);
     return rid;
 }
 
@@ -73,6 +57,36 @@ Rid RmFileHandle::insert_record_with_log(char *buf, Context *context, const std:
 
     buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), true);
     return rid;
+}
+
+RmPageHandle RmFileHandle::create_insert_page_handle() {
+    return create_page_handle();
+}
+
+Rid RmFileHandle::insert_record_to_page(RmPageHandle &page_handle, char *buf) {
+    int slot_no = Bitmap::first_bit(false, page_handle.bitmap, file_hdr_.num_records_per_page);
+    if (slot_no == file_hdr_.num_records_per_page) {
+        throw InternalError("RmFileHandle::insert_record_to_page failed to find free slot");
+    }
+
+    memcpy(page_handle.get_slot(slot_no), buf, file_hdr_.record_size);
+    Bitmap::set(page_handle.bitmap, slot_no);
+    page_handle.page_hdr->num_records++;
+
+    if (page_handle.page_hdr->num_records == file_hdr_.num_records_per_page) {
+        file_hdr_.first_free_page_no = page_handle.page_hdr->next_free_page_no;
+        page_handle.page_hdr->next_free_page_no = RM_NO_PAGE;
+    }
+
+    return Rid{page_handle.page->get_page_id().page_no, slot_no};
+}
+
+bool RmFileHandle::is_insert_page_full(const RmPageHandle &page_handle) const {
+    return page_handle.page_hdr->num_records == file_hdr_.num_records_per_page;
+}
+
+void RmFileHandle::unpin_insert_page(RmPageHandle &page_handle, bool is_dirty) {
+    buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), is_dirty);
 }
 
 void RmFileHandle::insert_record(const Rid &rid, char *buf) {

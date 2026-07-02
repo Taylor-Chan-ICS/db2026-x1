@@ -195,13 +195,6 @@ class IndexScanExecutor : public AbstractExecutor {
             }
             return lhs.slot_no < rhs.slot_no;
         });
-        while (cursor_ < matched_rids_.size()) {
-            auto rec = fh_->get_record(matched_rids_[cursor_], context_);
-            if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
-                rid_ = matched_rids_[cursor_];
-                return;
-            }
-        }
         std::vector<Rid> filtered;
         for (auto &candidate : matched_rids_) {
             auto rec = txn_manager_->get_visible_record(real_tab_name_, candidate, context_);
