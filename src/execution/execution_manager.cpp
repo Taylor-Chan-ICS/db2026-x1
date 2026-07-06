@@ -10,8 +10,10 @@ See the Mulan PSL v2 for more details. */
 
 #include "execution_manager.h"
 
-#include <charconv>
+#include <cerrno>
+#include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -237,17 +239,22 @@ bool ReadCsvField(const std::string &line, size_t &pos, std::string &scratch, st
 }
 
 void CopyCsvFieldToRecord(std::string_view field, const ColMeta &col, char *dest) {
+    std::string field_str(field.data(), field.size());
     if (col.type == TYPE_INT) {
-        int value = 0;
-        auto res = std::from_chars(field.data(), field.data() + field.size(), value);
-        if (res.ec != std::errc() || res.ptr != field.data() + field.size()) {
+        char *end = nullptr;
+        errno = 0;
+        long value = std::strtol(field_str.c_str(), &end, 10);
+        if (errno == ERANGE || end != field_str.c_str() + field_str.size() ||
+            value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max()) {
             throw RMDBError("Invalid CSV int value");
         }
-        memcpy(dest, &value, sizeof(value));
+        int int_value = static_cast<int>(value);
+        memcpy(dest, &int_value, sizeof(int_value));
     } else if (col.type == TYPE_FLOAT) {
-        float value = 0;
-        auto res = std::from_chars(field.data(), field.data() + field.size(), value);
-        if (res.ec != std::errc() || res.ptr != field.data() + field.size()) {
+        char *end = nullptr;
+        errno = 0;
+        float value = std::strtof(field_str.c_str(), &end);
+        if (errno == ERANGE || end != field_str.c_str() + field_str.size()) {
             throw RMDBError("Invalid CSV float value");
         }
         memcpy(dest, &value, sizeof(value));
