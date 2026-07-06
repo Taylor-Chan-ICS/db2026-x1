@@ -190,9 +190,13 @@ class Portal
             ColMeta right_key;
             std::string right_real_table;
             std::vector<std::string> right_index_cols;
-            if (choose_index_join(x, left->cols(), right->cols(), left_key, right_key, right_real_table, right_index_cols)) {
+            std::vector<Condition> right_scan_conds;
+            if (choose_index_join(x, left->cols(), right->cols(), left_key, right_key, right_real_table,
+                                  right_index_cols, right_scan_conds)) {
+                auto join_conds = x->conds_;
+                join_conds.insert(join_conds.end(), right_scan_conds.begin(), right_scan_conds.end());
                 return std::make_unique<IndexNestedLoopJoinExecutor>(sm_manager_, std::move(left), std::move(right),
-                                                                     x->conds_, left_key, right_key,
+                                                                     std::move(join_conds), left_key, right_key,
                                                                      right_real_table, right_index_cols, context);
             }
             std::unique_ptr<AbstractExecutor> join = std::make_unique<NestedLoopJoinExecutor>(
@@ -255,7 +259,8 @@ class Portal
 
     bool choose_index_join(const std::shared_ptr<JoinPlan> &join, const std::vector<ColMeta> &left_cols,
                            const std::vector<ColMeta> &right_cols, TabCol &left_key, ColMeta &right_key,
-                           std::string &right_real_table, std::vector<std::string> &right_index_cols) {
+                           std::string &right_real_table, std::vector<std::string> &right_index_cols,
+                           std::vector<Condition> &right_scan_conds) {
         auto right_scan = find_single_scan(join->right_);
         if (right_scan == nullptr) {
             return false;
@@ -296,6 +301,7 @@ class Portal
             right_key = *it;
             right_real_table = right_scan->real_tab_name_;
             right_index_cols = index_cols;
+            right_scan_conds = right_scan->conds_;
             return true;
         }
         return false;
