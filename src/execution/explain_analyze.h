@@ -550,7 +550,7 @@ class ExplainAnalyzeRunner {
                 append_residual_join_conditions(root, join_conds);
             }
         } else {
-            root = build_greedy_join_tree(leaves, join_conds);
+            root = build_optimized_join_tree(leaves, join_conds);
         }
 
         std::vector<TabCol> root_cols = query->cols;

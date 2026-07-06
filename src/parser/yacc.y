@@ -513,10 +513,10 @@ tableList:
     {
         $$.tabs.push_back($3);
     }
-    |   tableList JOIN tableRef ON condition
+    |   tableList JOIN tableRef ON whereClause
     {
         $$.tabs.push_back($3);
-        $$.join_conds.push_back($5);
+        $$.join_conds.insert($$.join_conds.end(), $5.begin(), $5.end());
     }
     |   tableList JOIN tableRef
     {
@@ -532,6 +532,10 @@ tableRef:
     |   tbName IDENTIFIER
     {
         $$ = {.tab_name = $1, .alias = $2};
+    }
+    |   tbName AS IDENTIFIER
+    {
+        $$ = {.tab_name = $1, .alias = $3};
     }
     ;
 

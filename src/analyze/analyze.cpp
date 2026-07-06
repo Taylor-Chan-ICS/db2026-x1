@@ -195,17 +195,30 @@ void Analyze::get_clause(const std::vector<std::shared_ptr<ast::BinaryExpr>> &sv
     for (auto &expr : sv_conds) {
         Condition cond;
         auto lhs_col = std::dynamic_pointer_cast<ast::Col>(expr->lhs);
-        if (lhs_col == nullptr) {
-            throw RMDBError("Left-hand side of WHERE must be a column");
-        }
-        cond.lhs_col = {.tab_name = lhs_col->tab_name, .col_name = lhs_col->col_name};
         cond.op = convert_sv_comp_op(expr->op);
-        if (auto rhs_val = std::dynamic_pointer_cast<ast::Value>(expr->rhs)) {
+        auto rhs_val = std::dynamic_pointer_cast<ast::Value>(expr->rhs);
+        auto rhs_col = std::dynamic_pointer_cast<ast::Col>(expr->rhs);
+        if (lhs_col != nullptr) {
+            cond.lhs_col = {.tab_name = lhs_col->tab_name, .col_name = lhs_col->col_name};
+            if (rhs_val != nullptr) {
+                cond.is_rhs_val = true;
+                cond.rhs_val = convert_sv_value(rhs_val);
+            } else if (rhs_col != nullptr) {
+                cond.is_rhs_val = false;
+                cond.rhs_col = {.tab_name = rhs_col->tab_name, .col_name = rhs_col->col_name};
+            } else {
+                throw RMDBError("Condition must compare a column with a column or value");
+            }
+        } else if (auto lhs_val = std::dynamic_pointer_cast<ast::Value>(expr->lhs); lhs_val != nullptr && rhs_col != nullptr) {
+            static const std::map<CompOp, CompOp> swap_op = {
+                {OP_EQ, OP_EQ}, {OP_NE, OP_NE}, {OP_LT, OP_GT}, {OP_GT, OP_LT}, {OP_LE, OP_GE}, {OP_GE, OP_LE},
+            };
+            cond.lhs_col = {.tab_name = rhs_col->tab_name, .col_name = rhs_col->col_name};
+            cond.op = swap_op.at(cond.op);
             cond.is_rhs_val = true;
-            cond.rhs_val = convert_sv_value(rhs_val);
-        } else if (auto rhs_col = std::dynamic_pointer_cast<ast::Col>(expr->rhs)) {
-            cond.is_rhs_val = false;
-            cond.rhs_col = {.tab_name = rhs_col->tab_name, .col_name = rhs_col->col_name};
+            cond.rhs_val = convert_sv_value(lhs_val);
+        } else {
+            throw RMDBError("Condition must compare a column with a column or value");
         }
         conds.push_back(cond);
     }
