@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -322,13 +324,9 @@ class ExplainAnalyzeRunner {
             std::shared_ptr<ExplainNode> node;
             size_t rows = std::numeric_limits<size_t>::max();
             size_t connected_joins = 0;
-            std::string signature;
+            std::vector<size_t> order_key;
         };
 
-        auto table_signature = [&](const std::shared_ptr<ExplainNode> &node) {
-            auto tables = node_tables(node);
-            return join_list(std::vector<std::string>(tables.begin(), tables.end()));
-        };
         auto conds_between = [&](const std::set<std::string> &left, const std::set<std::string> &right) {
             std::vector<Condition> conds;
             for (auto &cond : join_conds) {
@@ -338,12 +336,13 @@ class ExplainAnalyzeRunner {
             }
             return conds;
         };
-        auto make_candidate = [&](const std::shared_ptr<ExplainNode> &node, size_t connected_joins) {
+        auto make_candidate = [&](const std::shared_ptr<ExplainNode> &node, size_t connected_joins,
+                                  std::vector<size_t> order_key) {
             PlanCandidate candidate;
             candidate.node = node;
             candidate.rows = estimate_node_rows(node);
             candidate.connected_joins = connected_joins;
-            candidate.signature = table_signature(node);
+            candidate.order_key = std::move(order_key);
             return candidate;
         };
         auto better_candidate = [](const PlanCandidate &candidate, const PlanCandidate &current) {
@@ -361,14 +360,14 @@ class ExplainAnalyzeRunner {
             if (candidate.connected_joins != current.connected_joins) {
                 return candidate.connected_joins > current.connected_joins;
             }
-            return candidate.signature < current.signature;
+            return candidate.order_key < current.order_key;
         };
 
         const size_t n = leaves.size();
         const size_t full_mask = (static_cast<size_t>(1) << n) - 1;
         std::vector<PlanCandidate> best(full_mask + 1);
         for (size_t i = 0; i < n; ++i) {
-            best[static_cast<size_t>(1) << i] = make_candidate(leaves[i], 0);
+            best[static_cast<size_t>(1) << i] = make_candidate(leaves[i], 0, {i});
         }
 
         for (size_t mask = 1; mask <= full_mask; ++mask) {
@@ -385,7 +384,10 @@ class ExplainAnalyzeRunner {
                 auto conds = conds_between(left_tables, right_tables);
                 size_t new_mask = mask | bit;
                 auto joined = make_join(best[mask].node, leaves[i], conds);
-                PlanCandidate candidate = make_candidate(joined, best[mask].connected_joins + conds.size());
+                auto order_key = best[mask].order_key;
+                order_key.push_back(i);
+                PlanCandidate candidate = make_candidate(joined, best[mask].connected_joins + conds.size(),
+                                                         std::move(order_key));
                 if (better_candidate(candidate, best[new_mask])) {
                     best[new_mask] = std::move(candidate);
                 }
