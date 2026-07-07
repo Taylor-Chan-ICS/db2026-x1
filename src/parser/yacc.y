@@ -327,7 +327,7 @@ condition:
     ;
 
 optWhereClause:
-        /* epsilon */ { /* ignore*/ }
+        /* epsilon */ { $$ = {}; }
     |   WHERE whereClause
     {
         $$ = $2;
@@ -511,15 +511,18 @@ tableList:
     }
     |   tableList ',' tableRef
     {
+        $$ = $1;
         $$.tabs.push_back($3);
     }
     |   tableList JOIN tableRef ON whereClause
     {
+        $$ = $1;
         $$.tabs.push_back($3);
         $$.join_conds.insert($$.join_conds.end(), $5.begin(), $5.end());
     }
     |   tableList JOIN tableRef
     {
+        $$ = $1;
         $$.tabs.push_back($3);
     }
     ;
