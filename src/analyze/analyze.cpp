@@ -243,7 +243,9 @@ void Analyze::check_clause(const std::vector<std::string> &tab_names, std::vecto
         ColType rhs_type;
         if (cond.is_rhs_val) {
             if (lhs_type == TYPE_FLOAT && cond.rhs_val.type == TYPE_INT) {
-                cond.rhs_val.set_float(static_cast<float>(cond.rhs_val.int_val));
+                int int_val = cond.rhs_val.int_val;
+                cond.rhs_val.type = TYPE_FLOAT;
+                cond.rhs_val.float_val = static_cast<float>(int_val);
             }
             cond.rhs_val.init_raw(lhs_col->len);
             rhs_type = cond.rhs_val.type;

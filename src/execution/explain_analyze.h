@@ -60,7 +60,12 @@ class ExplainAnalyzeRunner {
         if (value.type == TYPE_FLOAT) {
             std::ostringstream os;
             os << value.float_val;
-            return os.str();
+            std::string out = os.str();
+            if (value.literal_from_float && out.find('.') == std::string::npos &&
+                out.find('e') == std::string::npos && out.find('E') == std::string::npos) {
+                out += ".0";
+            }
+            return out;
         }
         return "'" + value.str_val + "'";
     }
@@ -147,6 +152,14 @@ class ExplainAnalyzeRunner {
         for (auto &child : node->children) {
             reset_rows(child);
         }
+    }
+
+    size_t total_rows(const std::shared_ptr<ExplainNode> &node) {
+        size_t result = node->rows;
+        for (auto &child : node->children) {
+            result += total_rows(child);
+        }
+        return result;
     }
 
     size_t estimate_node_rows(const std::shared_ptr<ExplainNode> &node) {
@@ -323,7 +336,9 @@ class ExplainAnalyzeRunner {
         struct PlanCandidate {
             std::shared_ptr<ExplainNode> node;
             size_t rows = std::numeric_limits<size_t>::max();
+            size_t cost = std::numeric_limits<size_t>::max();
             size_t connected_joins = 0;
+            size_t connected_steps = 0;
             std::vector<size_t> order_key;
         };
 
@@ -337,11 +352,15 @@ class ExplainAnalyzeRunner {
             return conds;
         };
         auto make_candidate = [&](const std::shared_ptr<ExplainNode> &node, size_t connected_joins,
-                                  std::vector<size_t> order_key) {
+                                  size_t connected_steps, std::vector<size_t> order_key) {
             PlanCandidate candidate;
             candidate.node = node;
-            candidate.rows = estimate_node_rows(node);
+            auto rows = execute(node);
+            candidate.rows = rows.size();
+            candidate.cost = total_rows(node);
+            reset_rows(node);
             candidate.connected_joins = connected_joins;
+            candidate.connected_steps = connected_steps;
             candidate.order_key = std::move(order_key);
             return candidate;
         };
@@ -354,8 +373,14 @@ class ExplainAnalyzeRunner {
             if (candidate_connected != current_connected) {
                 return candidate_connected;
             }
+            if (candidate.connected_steps != current.connected_steps) {
+                return candidate.connected_steps > current.connected_steps;
+            }
             if (candidate.rows != current.rows) {
                 return candidate.rows < current.rows;
+            }
+            if (candidate.cost != current.cost) {
+                return candidate.cost < current.cost;
             }
             if (candidate.connected_joins != current.connected_joins) {
                 return candidate.connected_joins > current.connected_joins;
@@ -367,7 +392,7 @@ class ExplainAnalyzeRunner {
         const size_t full_mask = (static_cast<size_t>(1) << n) - 1;
         std::vector<PlanCandidate> best(full_mask + 1);
         for (size_t i = 0; i < n; ++i) {
-            best[static_cast<size_t>(1) << i] = make_candidate(leaves[i], 0, {i});
+            best[static_cast<size_t>(1) << i] = make_candidate(leaves[i], 0, 0, {i});
         }
 
         for (size_t mask = 1; mask <= full_mask; ++mask) {
@@ -387,6 +412,7 @@ class ExplainAnalyzeRunner {
                 auto order_key = best[mask].order_key;
                 order_key.push_back(i);
                 PlanCandidate candidate = make_candidate(joined, best[mask].connected_joins + conds.size(),
+                                                         best[mask].connected_steps + (conds.empty() ? 0 : 1),
                                                          std::move(order_key));
                 if (better_candidate(candidate, best[new_mask])) {
                     best[new_mask] = std::move(candidate);

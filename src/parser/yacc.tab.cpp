@@ -2147,7 +2147,7 @@ yyreduce:
 
   case 56: /* optWhereClause: %empty  */
 #line 330 "/root/db2026/src/parser/yacc.y"
-                      { /* ignore*/ }
+                      { (yyval.sv_conds) = {}; }
 #line 2152 "/root/db2026/src/parser/yacc.tab.cpp"
     break;
 
@@ -2436,6 +2436,7 @@ yyreduce:
   case 93: /* tableList: tableList ',' tableRef  */
 #line 513 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_table_list) = (yyvsp[-2].sv_table_list);
         (yyval.sv_table_list).tabs.push_back((yyvsp[0].sv_table_ref));
     }
 #line 2442 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2444,6 +2445,7 @@ yyreduce:
   case 94: /* tableList: tableList JOIN tableRef ON whereClause  */
 #line 517 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_table_list) = (yyvsp[-4].sv_table_list);
         (yyval.sv_table_list).tabs.push_back((yyvsp[-2].sv_table_ref));
         (yyval.sv_table_list).join_conds.insert((yyval.sv_table_list).join_conds.end(), (yyvsp[0].sv_conds).begin(), (yyvsp[0].sv_conds).end());
     }
@@ -2453,6 +2455,7 @@ yyreduce:
   case 95: /* tableList: tableList JOIN tableRef  */
 #line 522 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_table_list) = (yyvsp[-2].sv_table_list);
         (yyval.sv_table_list).tabs.push_back((yyvsp[0].sv_table_ref));
     }
 #line 2459 "/root/db2026/src/parser/yacc.tab.cpp"
