@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -15,6 +16,8 @@ struct ExplainNode {
     Kind kind;
     std::string table;
     std::string real_table;
+    bool use_index = false;
+    std::vector<std::string> index_col_names;
     std::vector<Condition> conditions;
     std::vector<TabCol> columns;
     std::vector<std::shared_ptr<ExplainNode>> children;
@@ -234,6 +237,121 @@ class ExplainAnalyzeRunner {
             result.insert(child_tables.begin(), child_tables.end());
         }
         return result;
+    }
+
+    std::shared_ptr<ExplainNode> find_scan_node(const std::shared_ptr<ExplainNode> &node, const std::string &table) {
+        if (node->kind == ExplainNode::Kind::Scan && node->table == table) {
+            return node;
+        }
+        for (auto &child : node->children) {
+            auto result = find_scan_node(child, table);
+            if (result != nullptr) {
+                return result;
+            }
+        }
+        return nullptr;
+    }
+
+    ColMeta find_col_meta(const std::vector<ColMeta> &cols, const TabCol &target) {
+        auto it = std::find_if(cols.begin(), cols.end(), [&](const ColMeta &col) {
+            return col.tab_name == target.tab_name && col.name == target.col_name;
+        });
+        if (it == cols.end()) {
+            throw ColumnNotFoundError(target.tab_name + "." + target.col_name);
+        }
+        return *it;
+    }
+
+    std::vector<char> make_lookup_key(const std::shared_ptr<ExplainNode> &right_scan, const ColMeta &right_col,
+                                      const RmRecord *left_rec, const std::vector<ColMeta> &left_cols,
+                                      const TabCol &left_col_ref) {
+        auto left_col = find_col_meta(left_cols, left_col_ref);
+        std::vector<char> key(right_col.len);
+        memcpy(key.data(), left_rec->data + left_col.offset, left_col.len);
+        return key;
+    }
+
+    bool choose_index_lookup(const std::shared_ptr<ExplainNode> &right, const std::vector<Condition> &join_conds,
+                             TabCol &left_lookup_col, ColMeta &right_lookup_col,
+                             std::shared_ptr<ExplainNode> &right_scan) {
+        auto right_tables = node_tables(right);
+        for (auto &cond : join_conds) {
+            if (cond.op != OP_EQ || cond.is_rhs_val) {
+                continue;
+            }
+            bool lhs_right = right_tables.count(cond.lhs_col.tab_name) > 0;
+            bool rhs_right = right_tables.count(cond.rhs_col.tab_name) > 0;
+            if (lhs_right == rhs_right) {
+                continue;
+            }
+            TabCol candidate_right = lhs_right ? cond.lhs_col : cond.rhs_col;
+            TabCol candidate_left = lhs_right ? cond.rhs_col : cond.lhs_col;
+            auto scan = find_scan_node(right, candidate_right.tab_name);
+            if (scan == nullptr) {
+                continue;
+            }
+            auto &tab = sm_manager_->db_.get_table(scan->real_table);
+            std::vector<std::string> index_cols{candidate_right.col_name};
+            if (!tab.is_index(index_cols)) {
+                continue;
+            }
+            right_scan = scan;
+            right_scan->use_index = true;
+            right_scan->index_col_names = index_cols;
+            left_lookup_col = candidate_left;
+            right_lookup_col = find_col_meta(scan->output_cols, candidate_right);
+            return true;
+        }
+        return false;
+    }
+
+    std::vector<std::unique_ptr<RmRecord>> execute_index_lookup(const std::shared_ptr<ExplainNode> &node,
+                                                                const std::shared_ptr<ExplainNode> &scan_node,
+                                                                const std::vector<Rid> &rids) {
+        if (node->kind == ExplainNode::Kind::Scan) {
+            if (node != scan_node) {
+                return execute(node);
+            }
+            std::vector<std::unique_ptr<RmRecord>> result;
+            auto fh = sm_manager_->fhs_.at(node->real_table).get();
+            for (auto &rid : rids) {
+                node->rows++;
+                result.push_back(fh->get_record(rid, nullptr));
+            }
+            return result;
+        }
+        if (node->kind == ExplainNode::Kind::Filter) {
+            auto input = execute_index_lookup(node->children[0], scan_node, rids);
+            std::vector<std::unique_ptr<RmRecord>> result;
+            for (auto &rec : input) {
+                if (record_satisfies_conds(rec.get(), node->children[0]->output_cols, node->conditions)) {
+                    node->rows++;
+                    result.push_back(std::move(rec));
+                }
+            }
+            return result;
+        }
+        if (node->kind == ExplainNode::Kind::Project) {
+            auto input = execute_index_lookup(node->children[0], scan_node, rids);
+            node->rows += input.size();
+            if (node->project_all) {
+                return input;
+            }
+            std::vector<std::unique_ptr<RmRecord>> result;
+            for (auto &rec : input) {
+                auto projected = std::make_unique<RmRecord>(node->tuple_len);
+                for (auto &col : node->output_cols) {
+                    auto it = std::find_if(node->children[0]->output_cols.begin(), node->children[0]->output_cols.end(),
+                                           [&](const ColMeta &src) {
+                                               return src.tab_name == col.tab_name && src.name == col.name;
+                                           });
+                    memcpy(projected->data + col.offset, rec->data + it->offset, col.len);
+                }
+                result.push_back(std::move(projected));
+            }
+            return result;
+        }
+        return execute(node);
     }
 
     std::set<std::string> needed_cols_for_table(const std::shared_ptr<Query> &query, const std::string &table) {
@@ -603,8 +721,28 @@ class ExplainAnalyzeRunner {
         }
         auto left_rows = execute(node->children[0]);
         std::vector<std::unique_ptr<RmRecord>> result;
+        TabCol left_lookup_col;
+        ColMeta right_lookup_col;
+        std::shared_ptr<ExplainNode> right_scan;
+        bool use_index_lookup = choose_index_lookup(node->children[1], node->conditions, left_lookup_col, right_lookup_col,
+                                                    right_scan);
+        IxIndexHandle *index_handle = nullptr;
+        if (use_index_lookup) {
+            std::string ix_name = sm_manager_->get_ix_manager()->get_index_name(right_scan->real_table,
+                                                                               right_scan->index_col_names);
+            index_handle = sm_manager_->ihs_.at(ix_name).get();
+        }
         for (auto &left : left_rows) {
-            auto right_rows = execute(node->children[1]);
+            std::vector<std::unique_ptr<RmRecord>> right_rows;
+            if (use_index_lookup) {
+                auto key = make_lookup_key(right_scan, right_lookup_col, left.get(), node->children[0]->output_cols,
+                                           left_lookup_col);
+                std::vector<Rid> rids;
+                index_handle->get_value(key.data(), &rids, nullptr);
+                right_rows = execute_index_lookup(node->children[1], right_scan, rids);
+            } else {
+                right_rows = execute(node->children[1]);
+            }
             for (auto &right : right_rows) {
                 auto joined = std::make_unique<RmRecord>(node->tuple_len);
                 memcpy(joined->data, left->data, node->children[0]->tuple_len);
@@ -621,7 +759,11 @@ class ExplainAnalyzeRunner {
     void format(const std::shared_ptr<ExplainNode> &node, int depth, std::ostringstream &os) {
         os << std::string(depth, '\t');
         if (node->kind == ExplainNode::Kind::Scan) {
-            os << "Scan(table=" << node->real_table << ", type=SeqScan, rows=" << node->rows << ")\n";
+            os << "Scan(table=" << node->real_table << ", type=" << (node->use_index ? "IndexScan" : "SeqScan");
+            if (node->use_index) {
+                os << ", using_index=(" << join_list(node->index_col_names) << ")";
+            }
+            os << ", rows=" << node->rows << ")\n";
         } else if (node->kind == ExplainNode::Kind::Filter) {
             os << "Filter(condition=[" << join_list(sorted_condition_strings(node->conditions)) << "], rows="
                << node->rows << ")\n";
