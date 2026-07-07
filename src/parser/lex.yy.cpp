@@ -1439,6 +1439,7 @@ YY_RULE_SETUP
 #line 151 "lex.l"
 {
     yylval->sv_float = atof(yytext);
+    yylval->sv_str = yytext;
     return VALUE_FLOAT;
 }
 	YY_BREAK

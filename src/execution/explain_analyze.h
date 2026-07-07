@@ -55,9 +55,15 @@ class ExplainAnalyzeRunner {
 
     static std::string value_to_string(const Value &value) {
         if (value.type == TYPE_INT) {
+            if (!value.literal_text.empty()) {
+                return value.literal_text;
+            }
             return std::to_string(value.int_val);
         }
         if (value.type == TYPE_FLOAT) {
+            if (!value.literal_text.empty()) {
+                return value.literal_text;
+            }
             std::ostringstream os;
             os << value.float_val;
             std::string out = os.str();

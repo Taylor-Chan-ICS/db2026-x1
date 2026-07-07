@@ -2020,6 +2020,7 @@ yyreduce:
   case 40: /* union_branches: union_branches UNION simpleSelectStmt  */
 #line 243 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_select_stmts) = (yyvsp[-2].sv_select_stmts);
         (yyval.sv_select_stmts).push_back(std::dynamic_pointer_cast<SelectStmt>((yyvsp[0].sv_node)));
     }
 #line 2026 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2036,6 +2037,7 @@ yyreduce:
   case 42: /* fieldList: fieldList ',' field  */
 #line 254 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_fields) = (yyvsp[-2].sv_fields);
         (yyval.sv_fields).push_back((yyvsp[0].sv_field));
     }
 #line 2042 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2052,6 +2054,7 @@ yyreduce:
   case 44: /* colNameList: colNameList ',' colName  */
 #line 265 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_strs) = (yyvsp[-2].sv_strs);
         (yyval.sv_strs).push_back((yyvsp[0].sv_str));
     }
 #line 2058 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2100,6 +2103,7 @@ yyreduce:
   case 50: /* valueList: valueList ',' value  */
 #line 298 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_vals) = (yyvsp[-2].sv_vals);
         (yyval.sv_vals).push_back((yyvsp[0].sv_val));
     }
 #line 2106 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2116,7 +2120,7 @@ yyreduce:
   case 52: /* value: VALUE_FLOAT  */
 #line 309 "/root/db2026/src/parser/yacc.y"
     {
-        (yyval.sv_val) = std::make_shared<FloatLit>((yyvsp[0].sv_float));
+        (yyval.sv_val) = std::make_shared<FloatLit>((yyvsp[0].sv_float), (yyvsp[0].sv_str));
     }
 #line 2122 "/root/db2026/src/parser/yacc.tab.cpp"
     break;
@@ -2170,6 +2174,7 @@ yyreduce:
   case 59: /* whereClause: whereClause AND condition  */
 #line 343 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_conds) = (yyvsp[-2].sv_conds);
         (yyval.sv_conds).push_back((yyvsp[0].sv_cond));
     }
 #line 2176 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2314,6 +2319,7 @@ yyreduce:
   case 78: /* setClauses: setClauses ',' setClause  */
 #line 431 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_set_clauses) = (yyvsp[-2].sv_set_clauses);
         (yyval.sv_set_clauses).push_back((yyvsp[0].sv_set_clause));
     }
 #line 2320 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2351,7 +2357,7 @@ yyreduce:
   case 82: /* setClause: colName '=' col VALUE_FLOAT  */
 #line 455 "/root/db2026/src/parser/yacc.y"
     {
-        auto delta = std::make_shared<FloatLit>((yyvsp[0].sv_float));
+        auto delta = std::make_shared<FloatLit>((yyvsp[0].sv_float), (yyvsp[0].sv_str));
         char op = delta->val < 0 ? '-' : '+';
         if (delta->val < 0) {
             delta->val = -delta->val;
@@ -2380,6 +2386,7 @@ yyreduce:
   case 85: /* select_list: select_list ',' select_item  */
 #line 475 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_select_items) = (yyvsp[-2].sv_select_items);
         (yyval.sv_select_items).push_back((yyvsp[0].sv_select_item));
     }
 #line 2386 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2510,6 +2517,7 @@ yyreduce:
   case 102: /* order_clauses: order_clauses ',' order_clause  */
 #line 556 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_orderbys) = (yyvsp[-2].sv_orderbys);
         (yyval.sv_orderbys).push_back((yyvsp[0].sv_orderby));
     }
 #line 2513 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2566,6 +2574,7 @@ yyreduce:
   case 110: /* group_clause: group_clause ',' col  */
 #line 588 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_cols) = (yyvsp[-2].sv_cols);
         (yyval.sv_cols).push_back((yyvsp[0].sv_col));
     }
 #line 2569 "/root/db2026/src/parser/yacc.tab.cpp"
@@ -2596,6 +2605,7 @@ yyreduce:
   case 114: /* having_clause: having_clause AND condition  */
 #line 607 "/root/db2026/src/parser/yacc.y"
     {
+        (yyval.sv_conds) = (yyvsp[-2].sv_conds);
         (yyval.sv_conds).push_back((yyvsp[0].sv_cond));
     }
 #line 2599 "/root/db2026/src/parser/yacc.tab.cpp"

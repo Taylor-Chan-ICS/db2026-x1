@@ -169,8 +169,9 @@ struct IntLit : public Value {
 
 struct FloatLit : public Value {
     float val;
+    std::string raw;
 
-    FloatLit(float val_) : val(val_) {}
+    FloatLit(float val_, std::string raw_ = "") : val(val_), raw(std::move(raw_)) {}
 };
 
 struct StringLit : public Value {

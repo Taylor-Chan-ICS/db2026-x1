@@ -241,6 +241,7 @@ union_branches:
     }
     |   union_branches UNION simpleSelectStmt
     {
+        $$ = $1;
         $$.push_back(std::dynamic_pointer_cast<SelectStmt>($3));
     }
     ;
@@ -252,6 +253,7 @@ fieldList:
     }
     |   fieldList ',' field
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;
@@ -263,6 +265,7 @@ colNameList:
     }
     | colNameList ',' colName
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;
@@ -296,6 +299,7 @@ valueList:
     }
     |   valueList ',' value
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;
@@ -307,7 +311,7 @@ value:
     }
     |   VALUE_FLOAT
     {
-        $$ = std::make_shared<FloatLit>($1);
+        $$ = std::make_shared<FloatLit>($1, $<sv_str>1);
     }
     |   VALUE_STRING
     {
@@ -341,6 +345,7 @@ whereClause:
     }
     |   whereClause AND condition
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;
@@ -429,6 +434,7 @@ setClauses:
     }
     |   setClauses ',' setClause
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;
@@ -453,7 +459,7 @@ setClause:
     }
     |   colName '=' col VALUE_FLOAT
     {
-        auto delta = std::make_shared<FloatLit>($4);
+        auto delta = std::make_shared<FloatLit>($4, $<sv_str>4);
         char op = delta->val < 0 ? '-' : '+';
         if (delta->val < 0) {
             delta->val = -delta->val;
@@ -473,6 +479,7 @@ select_list:
     }
     |   select_list ',' select_item
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;
@@ -557,6 +564,7 @@ order_clauses:
     }
     | order_clauses ',' order_clause
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;
@@ -589,6 +597,7 @@ group_clause:
     }
     | group_clause ',' col
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;
@@ -608,6 +617,7 @@ having_clause:
     }
     | having_clause AND condition
     {
+        $$ = $1;
         $$.push_back($3);
     }
     ;

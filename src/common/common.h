@@ -59,21 +59,24 @@ struct Value {
     std::string str_val;  // string value
     bool literal_from_int = false;
     bool literal_from_float = false;
+    std::string literal_text;
 
     std::shared_ptr<RmRecord> raw;  // raw record buffer
 
-    void set_int(int int_val_) {
+    void set_int(int int_val_, std::string literal_text_ = "") {
         type = TYPE_INT;
         int_val = int_val_;
         literal_from_int = true;
         literal_from_float = false;
+        literal_text = literal_text_.empty() ? std::to_string(int_val_) : std::move(literal_text_);
     }
 
-    void set_float(float float_val_) {
+    void set_float(float float_val_, std::string literal_text_ = "") {
         type = TYPE_FLOAT;
         float_val = float_val_;
         literal_from_int = false;
         literal_from_float = true;
+        literal_text = std::move(literal_text_);
     }
 
     void set_str(std::string str_val_) {
@@ -81,6 +84,7 @@ struct Value {
         str_val = std::move(str_val_);
         literal_from_int = false;
         literal_from_float = false;
+        literal_text.clear();
     }
 
     void init_raw(int len) {

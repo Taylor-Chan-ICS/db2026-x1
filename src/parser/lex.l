@@ -149,6 +149,7 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 }
 {value_float} {
     yylval->sv_float = atof(yytext);
+    yylval->sv_str = yytext;
     return VALUE_FLOAT;
 }
 {value_string} {
