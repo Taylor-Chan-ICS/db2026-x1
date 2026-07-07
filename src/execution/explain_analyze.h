@@ -60,7 +60,12 @@ class ExplainAnalyzeRunner {
         if (value.type == TYPE_FLOAT) {
             std::ostringstream os;
             os << value.float_val;
-            return os.str();
+            std::string out = os.str();
+            if (value.literal_from_float && out.find('.') == std::string::npos &&
+                out.find('e') == std::string::npos && out.find('E') == std::string::npos) {
+                out += ".0";
+            }
+            return out;
         }
         return "'" + value.str_val + "'";
     }
