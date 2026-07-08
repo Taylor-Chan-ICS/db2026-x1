@@ -1,6 +1,8 @@
 #include "transaction_manager.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <unordered_set>
 
 #include "execution/executor_common.h"
 #include "record/rm_file_handle.h"
@@ -175,9 +177,13 @@ std::unique_ptr<RmRecord> TransactionManager::get_visible_record(const std::stri
         *deleted = false;
     }
     Transaction *txn = context == nullptr ? nullptr : context->txn_;
-    std::lock_guard<std::mutex> lock(mvcc_latch_);
-    auto it = versions_.find(VersionKey{tab_name, rid});
-    if (it != versions_.end()) {
+    auto read_version = [&](bool *found_version) -> std::unique_ptr<RmRecord> {
+        *found_version = false;
+        auto it = versions_.find(VersionKey{tab_name, rid});
+        if (it == versions_.end()) {
+            return nullptr;
+        }
+        *found_version = true;
         for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
             bool visible = false;
             if (txn == nullptr) {
@@ -202,15 +208,36 @@ std::unique_ptr<RmRecord> TransactionManager::get_visible_record(const std::stri
             *deleted = true;
         }
         return nullptr;
+    };
+
+    {
+        std::lock_guard<std::mutex> lock(mvcc_latch_);
+        bool found_version = false;
+        auto rec = read_version(&found_version);
+        if (found_version) {
+            return rec;
+        }
     }
+
     RmFileHandle *fh = sm_manager_->fhs_.at(tab_name).get();
-    if (!fh->is_record(rid)) {
+    auto heap_rec = fh->get_record_if_exists(rid, context);
+
+    {
+        std::lock_guard<std::mutex> lock(mvcc_latch_);
+        bool found_version = false;
+        auto rec = read_version(&found_version);
+        if (found_version) {
+            return rec;
+        }
+    }
+
+    if (heap_rec == nullptr) {
         if (deleted != nullptr) {
             *deleted = true;
         }
         return nullptr;
     }
-    return fh->get_record(rid, context);
+    return heap_rec;
 }
 
 bool TransactionManager::is_visible_record(const std::string &tab_name, const Rid &rid, Context *context) {
@@ -220,34 +247,31 @@ bool TransactionManager::is_visible_record(const std::string &tab_name, const Ri
 }
 
 std::vector<Rid> TransactionManager::get_all_rids(const std::string &tab_name, Context *context) {
-    std::set<std::pair<int, int>> seen;
+    (void)context;
+    auto rid_key = [](const Rid &rid) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(rid.page_no)) << 32) |
+               static_cast<uint32_t>(rid.slot_no);
+    };
+    std::unordered_set<uint64_t> seen;
     std::vector<Rid> result;
     RmFileHandle *fh = sm_manager_->fhs_.at(tab_name).get();
+    auto hdr = fh->get_file_hdr();
+    size_t approx_records = static_cast<size_t>(
+        std::max(0, hdr.num_pages - RM_FIRST_RECORD_PAGE) * hdr.num_records_per_page);
+    seen.reserve(approx_records);
+    result.reserve(approx_records);
     for (RmScan scan(fh); !scan.is_end(); scan.next()) {
         Rid rid = scan.rid();
-        if (is_visible_record(tab_name, rid, context)) {
-            seen.insert({rid.page_no, rid.slot_no});
-            result.push_back(rid);
-        }
+        seen.insert(rid_key(rid));
+        result.push_back(rid);
     }
     std::lock_guard<std::mutex> lock(mvcc_latch_);
     for (auto &[key, versions] : versions_) {
-        if (key.tab_name != tab_name || seen.count({key.rid.page_no, key.rid.slot_no}) > 0) {
+        if (key.tab_name != tab_name || seen.count(rid_key(key.rid)) > 0) {
             continue;
         }
-        Transaction *txn = context == nullptr ? nullptr : context->txn_;
-        for (auto vit = versions.rbegin(); vit != versions.rend(); ++vit) {
-            bool visible = txn != nullptr && vit->txn_id == txn->get_transaction_id();
-            visible = visible || (vit->commit_ts != INVALID_TS &&
-                                  (txn == nullptr || vit->commit_ts <= txn->get_start_ts()));
-            if (visible) {
-                if (!vit->deleted) {
-                    seen.insert({key.rid.page_no, key.rid.slot_no});
-                    result.push_back(key.rid);
-                }
-                break;
-            }
-        }
+        seen.insert(rid_key(key.rid));
+        result.push_back(key.rid);
     }
     return result;
 }

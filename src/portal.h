@@ -195,7 +195,8 @@ class Portal
                                   right_index_cols, right_scan_conds)) {
                 auto join_conds = x->conds_;
                 join_conds.insert(join_conds.end(), right_scan_conds.begin(), right_scan_conds.end());
-                return std::make_unique<IndexNestedLoopJoinExecutor>(sm_manager_, std::move(left), std::move(right),
+                return std::make_unique<IndexNestedLoopJoinExecutor>(sm_manager_, txn_manager_,
+                                                                     std::move(left), std::move(right),
                                                                      std::move(join_conds), left_key, right_key,
                                                                      right_real_table, right_index_cols, context);
             }

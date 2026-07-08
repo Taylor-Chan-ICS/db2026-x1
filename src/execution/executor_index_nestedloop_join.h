@@ -6,10 +6,12 @@
 #include "executor_common.h"
 #include "index/ix.h"
 #include "system/sm.h"
+#include "transaction/transaction_manager.h"
 
 class IndexNestedLoopJoinExecutor : public AbstractExecutor {
    private:
     SmManager *sm_manager_;
+    TransactionManager *txn_manager_;
     std::unique_ptr<AbstractExecutor> left_;
     std::unique_ptr<AbstractExecutor> right_;
     std::vector<Condition> conds_;
@@ -60,9 +62,12 @@ class IndexNestedLoopJoinExecutor : public AbstractExecutor {
                 load_right_matches();
             }
             while (right_cursor_ < right_rids_.size()) {
-                right_rec_ = right_fh_->get_record(right_rids_[right_cursor_], context_);
-                auto joined = make_join_record();
+                right_rec_ = txn_manager_->get_visible_record(right_real_table_, right_rids_[right_cursor_], context_);
                 right_cursor_++;
+                if (right_rec_ == nullptr) {
+                    continue;
+                }
+                auto joined = make_join_record();
                 if (record_satisfies_conds(joined.get(), cols_, conds_)) {
                     isend_ = false;
                     return;
@@ -75,12 +80,14 @@ class IndexNestedLoopJoinExecutor : public AbstractExecutor {
     }
 
    public:
-    IndexNestedLoopJoinExecutor(SmManager *sm_manager, std::unique_ptr<AbstractExecutor> left,
+    IndexNestedLoopJoinExecutor(SmManager *sm_manager, TransactionManager *txn_manager,
+                                std::unique_ptr<AbstractExecutor> left,
                                 std::unique_ptr<AbstractExecutor> right, std::vector<Condition> conds,
                                 TabCol left_key, ColMeta right_key,
                                 std::string right_real_table, std::vector<std::string> right_index_cols,
                                 Context *context) {
         sm_manager_ = sm_manager;
+        txn_manager_ = txn_manager;
         left_ = std::move(left);
         right_ = std::move(right);
         conds_ = std::move(conds);
