@@ -32,9 +32,33 @@ class SeqScanExecutor : public AbstractExecutor {
     Rid rid_;
     std::vector<Rid> matched_rids_;
     size_t cursor_ = 0;
+    std::unique_ptr<RmRecord> current_rec_;
+    bool isend_ = true;
 
     SmManager *sm_manager_;
     TransactionManager *txn_manager_;
+
+    bool should_record_read() const {
+        return context_ != nullptr && context_->txn_ != nullptr &&
+               context_->txn_->is_serializable() &&
+               context_->txn_->get_state() != TransactionState::ABORTED;
+    }
+
+    void advance_to_next_match() {
+        current_rec_.reset();
+        isend_ = true;
+        while (cursor_ < matched_rids_.size()) {
+            Rid candidate = matched_rids_[cursor_];
+            auto rec = txn_manager_->get_visible_record(real_tab_name_, candidate, context_);
+            if (rec != nullptr && record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
+                rid_ = candidate;
+                current_rec_ = std::move(rec);
+                isend_ = false;
+                return;
+            }
+            cursor_++;
+        }
+    }
 
    public:
     SeqScanExecutor(SmManager *sm_manager, TransactionManager *txn_manager, std::string tab_name, std::vector<Condition> conds, Context *context,
@@ -61,35 +85,41 @@ class SeqScanExecutor : public AbstractExecutor {
     void beginTuple() override {
         matched_rids_.clear();
         cursor_ = 0;
-        auto all_rids = txn_manager_->get_all_rids(real_tab_name_, context_);
-        for (auto &rid : all_rids) {
-            auto rec = txn_manager_->get_visible_record(real_tab_name_, rid, context_);
-            if (record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
-                matched_rids_.push_back(rid);
+        current_rec_.reset();
+        isend_ = true;
+        matched_rids_ = txn_manager_->get_all_rids(real_tab_name_, context_);
+        if (should_record_read()) {
+            std::vector<Rid> filtered;
+            filtered.reserve(matched_rids_.size());
+            for (auto &rid : matched_rids_) {
+                auto rec = txn_manager_->get_visible_record(real_tab_name_, rid, context_);
+                if (rec != nullptr && record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
+                    filtered.push_back(rid);
+                }
             }
+            matched_rids_ = std::move(filtered);
+            txn_manager_->record_select_read(real_tab_name_, fed_conds_, cols_, matched_rids_, context_);
         }
-        txn_manager_->record_select_read(real_tab_name_, fed_conds_, cols_, matched_rids_, context_);
-        if (!matched_rids_.empty()) {
-            rid_ = matched_rids_[0];
-        }
+        advance_to_next_match();
     }
 
     void nextTuple() override {
-        if (cursor_ < matched_rids_.size()) {
+        if (!isend_) {
             cursor_++;
         }
-        if (cursor_ < matched_rids_.size()) {
-            rid_ = matched_rids_[cursor_];
-        }
+        advance_to_next_match();
     }
 
     std::unique_ptr<RmRecord> Next() override {
-        return txn_manager_->get_visible_record(real_tab_name_, rid_, context_);
+        if (isend_ || current_rec_ == nullptr) {
+            return nullptr;
+        }
+        return std::make_unique<RmRecord>(*current_rec_);
     }
 
     Rid &rid() override { return rid_; }
 
-    bool is_end() const override { return cursor_ >= matched_rids_.size(); }
+    bool is_end() const override { return isend_; }
 
     size_t tupleLen() const override { return len_; }
 

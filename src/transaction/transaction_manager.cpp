@@ -53,7 +53,7 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
     timestamp_t commit_ts = ++last_commit_ts_;
     txn->set_commit_ts(commit_ts);
     {
-        std::lock_guard<std::mutex> lock(mvcc_latch_);
+        std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
         auto keys_it = txn_version_keys_.find(txn->get_transaction_id());
         if (keys_it != txn_version_keys_.end()) {
             for (auto &key : keys_it->second) {
@@ -211,7 +211,7 @@ std::unique_ptr<RmRecord> TransactionManager::get_visible_record(const std::stri
     };
 
     {
-        std::lock_guard<std::mutex> lock(mvcc_latch_);
+        std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
         bool found_version = false;
         auto rec = read_version(&found_version);
         if (found_version) {
@@ -223,7 +223,7 @@ std::unique_ptr<RmRecord> TransactionManager::get_visible_record(const std::stri
     auto heap_rec = fh->get_record_if_exists(rid, context);
 
     {
-        std::lock_guard<std::mutex> lock(mvcc_latch_);
+        std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
         bool found_version = false;
         auto rec = read_version(&found_version);
         if (found_version) {
@@ -265,7 +265,7 @@ std::vector<Rid> TransactionManager::get_all_rids(const std::string &tab_name, C
         seen.insert(rid_key(rid));
         result.push_back(rid);
     }
-    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
     for (auto &[key, versions] : versions_) {
         if (key.tab_name != tab_name || seen.count(rid_key(key.rid)) > 0) {
             continue;
@@ -283,7 +283,7 @@ void TransactionManager::record_select_read(const std::string &tab_name, const s
     if (txn == nullptr || !txn->is_serializable() || txn->get_state() == TransactionState::ABORTED) {
         return;
     }
-    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
     PredicateRead read;
     read.txn_id = txn->get_transaction_id();
     read.tab_name = tab_name;
@@ -321,7 +321,7 @@ bool TransactionManager::before_write(const std::string &tab_name, const Rid &ri
     if (txn == nullptr) {
         return true;
     }
-    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
     auto it = versions_.find(VersionKey{tab_name, rid});
     if (!is_insert && old_rec != nullptr && it == versions_.end()) {
         VersionRecord base_version;
@@ -387,7 +387,7 @@ void TransactionManager::check_insert_write_conflict(const std::string &tab_name
     if (!tab.indexes.empty()) {
         return;
     }
-    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
     for (auto &[key, versions] : versions_) {
         if (key.tab_name != tab_name) {
             continue;
@@ -425,7 +425,7 @@ void TransactionManager::record_write(const std::string &tab_name, const Rid &ri
     if (txn == nullptr) {
         return;
     }
-    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
     VersionRecord version;
     version.txn_id = txn->get_transaction_id();
     version.commit_ts = INVALID_TS;
@@ -457,7 +457,7 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
 }
 
 void TransactionManager::remove_txn_metadata(txn_id_t txn_id) {
-    std::lock_guard<std::mutex> lock(mvcc_latch_);
+    std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
     for (auto it = predicate_reads_.begin(); it != predicate_reads_.end();) {
         if (it->txn_id == txn_id) {
             it = predicate_reads_.erase(it);
