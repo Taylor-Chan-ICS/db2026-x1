@@ -52,6 +52,7 @@ auto analyze = std::make_unique<Analyze>(sm_manager.get());
 std::shared_mutex checkpoint_mutex;
 pthread_mutex_t *buffer_mutex;
 pthread_mutex_t *sockfd_mutex;
+static constexpr bool kVerboseServerLog = false;
 
 struct InitPortalTxnManager {
     InitPortalTxnManager() { portal->set_txn_manager(txn_manager.get()); }
@@ -100,10 +101,14 @@ void *client_handler(void *sock_fd) {
     bool session_serializable = false;
 
     std::string output = "establish client connection, sockfd: " + std::to_string(fd) + "\n";
-    std::cout << output;
+    if (kVerboseServerLog) {
+        std::cout << output;
+    }
 
     while (true) {
-        std::cout << "Waiting for request..." << std::endl;
+        if (kVerboseServerLog) {
+            std::cout << "Waiting for request..." << std::endl;
+        }
         memset(data_recv, 0, BUFFER_LENGTH);
 
         i_recvBytes = read(fd, data_recv, BUFFER_LENGTH);
@@ -117,7 +122,9 @@ void *client_handler(void *sock_fd) {
             break;
         }
         
-        printf("i_recvBytes: %d \n ", i_recvBytes);
+        if (kVerboseServerLog) {
+            printf("i_recvBytes: %d \n ", i_recvBytes);
+        }
 
         if (strcmp(data_recv, "exit") == 0) {
             std::cout << "Client exit." << std::endl;
@@ -128,7 +135,9 @@ void *client_handler(void *sock_fd) {
             exit(1);
         }
 
-        std::cout << "Read from client " << fd << ": " << data_recv << std::endl;
+        if (kVerboseServerLog) {
+            std::cout << "Read from client " << fd << ": " << data_recv << std::endl;
+        }
 
         memset(data_send, '\0', BUFFER_LENGTH);
         offset = 0;

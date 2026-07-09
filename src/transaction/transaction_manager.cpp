@@ -41,7 +41,9 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
     if (txn == nullptr) {
         return;
     }
-    if (log_manager != nullptr) {
+    auto write_set = txn->get_write_set();
+    bool has_writes = write_set != nullptr && !write_set->empty();
+    if (log_manager != nullptr && has_writes) {
         CommitLogRecord log_record(txn->get_transaction_id());
         log_record.prev_lsn_ = txn->get_prev_lsn();
         lsn_t lsn = log_manager->add_log_to_buffer(&log_record);
