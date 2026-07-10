@@ -204,6 +204,7 @@ class IxIndexHandle {
 
     // for delete
     bool delete_entry(const char *key, Transaction *transaction);
+    bool delete_entry_if_matches(const char *key, const Rid &value, Transaction *transaction);
 
     bool coalesce_or_redistribute(IxNodeHandle *node, Transaction *transaction = nullptr,
                                 bool *root_is_latched = nullptr);

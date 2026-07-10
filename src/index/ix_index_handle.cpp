@@ -267,6 +267,18 @@ bool IxIndexHandle::delete_entry(const char *key, Transaction *transaction) {
     return mem_index_->erase(key_str) > 0;
 }
 
+bool IxIndexHandle::delete_entry_if_matches(const char *key, const Rid &value, Transaction *transaction) {
+    (void)transaction;
+    std::string key_str(key, file_hdr_->col_tot_len_);
+    std::unique_lock<std::shared_mutex> lock(mem_index_latch_);
+    auto it = mem_index_->find(key_str);
+    if (it == mem_index_->end() || it->second != value) {
+        return false;
+    }
+    mem_index_->erase(it);
+    return true;
+}
+
 /**
  * @brief 用于处理合并和重分配的逻辑，用于删除键值对后调用
  *

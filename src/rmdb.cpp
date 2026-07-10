@@ -194,6 +194,15 @@ void *client_handler(void *sock_fd) {
                     data_send[e.get_msg_len() + 1] = '\0';
                     offset = e.get_msg_len() + 1;
 
+                    // Any statement error invalidates the whole transaction;
+                    // otherwise earlier writes could still be committed.
+                    if (context->txn_ != nullptr &&
+                        context->txn_->get_state() != TransactionState::COMMITTED &&
+                        context->txn_->get_state() != TransactionState::ABORTED) {
+                        txn_manager->abort(context->txn_, log_manager.get());
+                    }
+                    txn_id = INVALID_TXN_ID;
+
                     // 将报错信息写入output.txt
                     std::fstream outfile;
                     if (output_file_enabled.load()) {

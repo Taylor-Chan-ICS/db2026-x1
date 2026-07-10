@@ -103,7 +103,7 @@ void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
                     for (auto &index : tab.indexes) {
                         auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name, index.cols)).get();
                         auto key = SmManager::make_index_key(index, rec->data);
-                        ih->delete_entry(key.data(), txn);
+                        ih->delete_entry_if_matches(key.data(), rid, txn);
                     }
                     fh->delete_record(rid, nullptr);
                 }
@@ -130,7 +130,7 @@ void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
                     for (auto &index : tab.indexes) {
                         auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name, index.cols)).get();
                         auto cur_key = SmManager::make_index_key(index, cur_rec->data);
-                        ih->delete_entry(cur_key.data(), txn);
+                        ih->delete_entry_if_matches(cur_key.data(), rid, txn);
                     }
                     fh->update_record(rid, old_rec.data, nullptr);
                     for (auto &index : tab.indexes) {
@@ -384,9 +384,6 @@ void TransactionManager::check_insert_write_conflict(const std::string &tab_name
         return;
     }
     TabMeta &tab = sm_manager_->db_.get_table(tab_name);
-    if (!tab.indexes.empty()) {
-        return;
-    }
     std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
     for (auto &[key, versions] : versions_) {
         if (key.tab_name != tab_name) {
