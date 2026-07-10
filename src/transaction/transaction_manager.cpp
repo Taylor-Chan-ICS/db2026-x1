@@ -26,7 +26,10 @@ Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager
         txn = new Transaction(next_txn_id_++);
     }
     txn->set_state(TransactionState::GROWING);
-    txn->set_start_ts(next_timestamp_++);
+    {
+        std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
+        txn->set_start_ts(last_commit_ts_.load());
+    }
     txn->set_serializable(default_serializable_);
     if (log_manager != nullptr) {
         BeginLogRecord log_record(txn->get_transaction_id());
@@ -50,10 +53,11 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
         txn->set_prev_lsn(lsn);
         log_manager->flush_log_to_disk();
     }
-    timestamp_t commit_ts = ++last_commit_ts_;
-    txn->set_commit_ts(commit_ts);
     {
         std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
+        timestamp_t commit_ts = last_commit_ts_.load() + 1;
+        last_commit_ts_.store(commit_ts);
+        txn->set_commit_ts(commit_ts);
         auto keys_it = txn_version_keys_.find(txn->get_transaction_id());
         if (keys_it != txn_version_keys_.end()) {
             for (auto &key : keys_it->second) {
@@ -322,15 +326,16 @@ bool TransactionManager::before_write(const std::string &tab_name, const Rid &ri
         return true;
     }
     std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
-    auto it = versions_.find(VersionKey{tab_name, rid});
+    VersionKey key{tab_name, rid};
+    auto it = versions_.find(key);
     if (!is_insert && old_rec != nullptr && it == versions_.end()) {
         VersionRecord base_version;
         base_version.txn_id = INVALID_TXN_ID;
         base_version.commit_ts = 0;
         base_version.deleted = false;
         base_version.record = std::make_shared<RmRecord>(*old_rec);
-        versions_[VersionKey{tab_name, rid}].push_back(std::move(base_version));
-        it = versions_.find(VersionKey{tab_name, rid});
+        versions_[key].push_back(std::move(base_version));
+        it = versions_.find(key);
     }
     if (is_insert && it != versions_.end()) {
         for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
@@ -354,6 +359,15 @@ bool TransactionManager::before_write(const std::string &tab_name, const Rid &ri
             break;
         }
     }
+    VersionRecord version;
+    version.txn_id = txn->get_transaction_id();
+    version.commit_ts = INVALID_TS;
+    version.deleted = !is_insert && new_rec == nullptr;
+    const RmRecord *version_rec = version.deleted ? old_rec : new_rec;
+    version.record = version_rec == nullptr ? nullptr : std::make_shared<RmRecord>(*version_rec);
+    versions_[key].push_back(std::move(version));
+    txn_version_keys_[txn->get_transaction_id()].push_back(key);
+
     if (!txn->is_serializable()) {
         return true;
     }
@@ -426,14 +440,24 @@ void TransactionManager::record_write(const std::string &tab_name, const Rid &ri
         return;
     }
     std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
+    VersionKey key{tab_name, rid};
+    auto it = versions_.find(key);
+    if (it != versions_.end()) {
+        for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
+            if (vit->txn_id == txn->get_transaction_id() && vit->commit_ts == INVALID_TS) {
+                vit->deleted = deleted;
+                vit->record = rec == nullptr ? nullptr : std::make_shared<RmRecord>(*rec);
+                return;
+            }
+        }
+    }
     VersionRecord version;
     version.txn_id = txn->get_transaction_id();
     version.commit_ts = INVALID_TS;
     version.deleted = deleted;
     version.record = rec == nullptr ? nullptr : std::make_shared<RmRecord>(*rec);
-    VersionKey key{tab_name, rid};
     versions_[key].push_back(std::move(version));
-    txn_version_keys_[txn->get_transaction_id()].push_back(std::move(key));
+    txn_version_keys_[txn->get_transaction_id()].push_back(key);
 }
 
 bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {

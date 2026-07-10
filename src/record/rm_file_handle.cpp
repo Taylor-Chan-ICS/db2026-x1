@@ -2,6 +2,7 @@
 
 std::unique_ptr<RmRecord> RmFileHandle::get_record(const Rid &rid, Context *context) const {
     (void)context;
+    std::shared_lock<std::shared_mutex> lock(latch_);
     if (rid.slot_no < 0 || rid.slot_no >= file_hdr_.num_records_per_page) {
         throw RecordNotFoundError(rid.page_no, rid.slot_no);
     }
@@ -19,6 +20,7 @@ std::unique_ptr<RmRecord> RmFileHandle::get_record(const Rid &rid, Context *cont
 
 std::unique_ptr<RmRecord> RmFileHandle::get_record_if_exists(const Rid &rid, Context *context) const {
     (void)context;
+    std::shared_lock<std::shared_mutex> lock(latch_);
     if (rid.page_no < RM_FIRST_RECORD_PAGE || rid.page_no >= file_hdr_.num_pages ||
         rid.slot_no < 0 || rid.slot_no >= file_hdr_.num_records_per_page) {
         return nullptr;
@@ -37,6 +39,7 @@ std::unique_ptr<RmRecord> RmFileHandle::get_record_if_exists(const Rid &rid, Con
 
 Rid RmFileHandle::insert_record(char *buf, Context *context) {
     (void)context;
+    std::unique_lock<std::shared_mutex> lock(latch_);
     RmPageHandle page_handle = create_insert_page_handle();
     Rid rid = insert_record_to_page(page_handle, buf);
     unpin_insert_page(page_handle, true);
@@ -44,6 +47,7 @@ Rid RmFileHandle::insert_record(char *buf, Context *context) {
 }
 
 Rid RmFileHandle::insert_record_with_log(char *buf, Context *context, const std::string &tab_name) {
+    std::unique_lock<std::shared_mutex> lock(latch_);
     RmPageHandle page_handle = create_page_handle();
 
     int slot_no = Bitmap::first_bit(false, page_handle.bitmap, file_hdr_.num_records_per_page);
@@ -108,6 +112,7 @@ void RmFileHandle::unpin_insert_page(RmPageHandle &page_handle, bool is_dirty) {
 }
 
 void RmFileHandle::insert_record(const Rid &rid, char *buf) {
+    std::unique_lock<std::shared_mutex> lock(latch_);
     if (rid.slot_no < 0 || rid.slot_no >= file_hdr_.num_records_per_page) {
         throw RecordNotFoundError(rid.page_no, rid.slot_no);
     }
@@ -147,6 +152,7 @@ void RmFileHandle::insert_record(const Rid &rid, char *buf) {
 
 void RmFileHandle::delete_record(const Rid &rid, Context *context) {
     (void)context;
+    std::unique_lock<std::shared_mutex> lock(latch_);
     if (rid.slot_no < 0 || rid.slot_no >= file_hdr_.num_records_per_page) {
         throw RecordNotFoundError(rid.page_no, rid.slot_no);
     }
@@ -169,6 +175,7 @@ void RmFileHandle::delete_record(const Rid &rid, Context *context) {
 
 void RmFileHandle::update_record(const Rid &rid, char *buf, Context *context) {
     (void)context;
+    std::unique_lock<std::shared_mutex> lock(latch_);
     if (rid.slot_no < 0 || rid.slot_no >= file_hdr_.num_records_per_page) {
         throw RecordNotFoundError(rid.page_no, rid.slot_no);
     }
