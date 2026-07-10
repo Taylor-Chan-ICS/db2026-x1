@@ -10,12 +10,15 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <shared_mutex>
+
 #include "rm_defs.h"
 
 class RmFileHandle;
 
 class RmScan : public RecScan {
     const RmFileHandle *file_handle_;
+    std::shared_lock<std::shared_mutex> lock_;
     Rid rid_;
 public:
     RmScan(const RmFileHandle *file_handle);

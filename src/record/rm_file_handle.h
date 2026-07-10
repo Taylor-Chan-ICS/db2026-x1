@@ -13,6 +13,7 @@ See the Mulan PSL v2 for more details. */
 #include <assert.h>
 
 #include <memory>
+#include <shared_mutex>
 
 #include "bitmap.h"
 #include "common/context.h"
@@ -53,6 +54,8 @@ class RmFileHandle {
     int fd_;        // 鎵撳紑鏂囦欢鍚庝骇鐢熺殑鏂囦欢鍙ユ焺
     RmFileHdr file_hdr_;    // 鏂囦欢澶达紝缁存姢褰撳墠琛ㄦ枃浠剁殑鍏冩暟鎹?
 
+    mutable std::shared_mutex latch_;
+
    public:
     RmFileHandle(DiskManager *disk_manager, BufferPoolManager *buffer_pool_manager, int fd)
         : disk_manager_(disk_manager), buffer_pool_manager_(buffer_pool_manager), fd_(fd) {
@@ -64,14 +67,19 @@ class RmFileHandle {
         disk_manager_->set_fd2pageno(fd, file_hdr_.num_pages);
     }
 
-    RmFileHdr get_file_hdr() { return file_hdr_; }
+    RmFileHdr get_file_hdr() {
+        std::shared_lock<std::shared_mutex> lock(latch_);
+        return file_hdr_;
+    }
     int GetFd() { return fd_; }
     void flush_file_hdr() {
+        std::shared_lock<std::shared_mutex> lock(latch_);
         disk_manager_->write_page(fd_, RM_FILE_HDR_PAGE, reinterpret_cast<char *>(&file_hdr_), sizeof(file_hdr_));
     }
 
     /* 鍒ゆ柇鎸囧畾浣嶇疆涓婃槸鍚﹀凡缁忓瓨鍦ㄤ竴鏉¤褰曪紝閫氳繃Bitmap鏉ュ垽鏂?*/
     bool is_record(const Rid &rid) const {
+        std::shared_lock<std::shared_mutex> lock(latch_);
         RmPageHandle page_handle = fetch_page_handle(rid.page_no);
         bool exists = Bitmap::is_set(page_handle.bitmap, rid.slot_no);  // page鐨剆lot_no浣嶇疆涓婃槸鍚︽湁record
         buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), false);
