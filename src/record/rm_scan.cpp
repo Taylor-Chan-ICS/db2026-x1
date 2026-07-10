@@ -2,7 +2,7 @@
 
 #include "rm_file_handle.h"
 
-RmScan::RmScan(const RmFileHandle *file_handle) : file_handle_(file_handle) {
+RmScan::RmScan(const RmFileHandle *file_handle) : file_handle_(file_handle), lock_(file_handle_->latch_) {
     rid_ = {RM_FIRST_RECORD_PAGE, -1};
     next();
 }
