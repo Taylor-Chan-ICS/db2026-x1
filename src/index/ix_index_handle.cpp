@@ -188,6 +188,7 @@ bool IxIndexHandle::get_value(const char *key, std::vector<Rid> *result, Transac
     (void)transaction;
     result->clear();
     std::string key_str(key, file_hdr_->col_tot_len_);
+    std::shared_lock<std::shared_mutex> lock(mem_index_latch_);
     auto it = mem_index_->find(key_str);
     if (it == mem_index_->end()) {
         return false;
@@ -246,6 +247,7 @@ void IxIndexHandle::insert_into_parent(IxNodeHandle *old_node, const char *key, 
 page_id_t IxIndexHandle::insert_entry(const char *key, const Rid &value, Transaction *transaction) {
     (void)transaction;
     std::string key_str(key, file_hdr_->col_tot_len_);
+    std::unique_lock<std::shared_mutex> lock(mem_index_latch_);
     auto [it, inserted] = mem_index_->emplace(std::move(key_str), value);
     if (!inserted) {
         throw RMDBError("Duplicate key violates unique index");
@@ -261,6 +263,7 @@ page_id_t IxIndexHandle::insert_entry(const char *key, const Rid &value, Transac
 bool IxIndexHandle::delete_entry(const char *key, Transaction *transaction) {
     (void)transaction;
     std::string key_str(key, file_hdr_->col_tot_len_);
+    std::unique_lock<std::shared_mutex> lock(mem_index_latch_);
     return mem_index_->erase(key_str) > 0;
 }
 
@@ -379,6 +382,7 @@ Rid IxIndexHandle::get_rid(const Iid &iid) const {
  */
 Iid IxIndexHandle::lower_bound(const char *key) {
     std::string key_str(key, file_hdr_->col_tot_len_);
+    std::unique_lock<std::shared_mutex> lock(mem_index_latch_);
     auto it = mem_index_->lower_bound(key_str);
     scan_entries_.clear();
     for (; it != mem_index_->end(); ++it) {
@@ -395,6 +399,7 @@ Iid IxIndexHandle::lower_bound(const char *key) {
  */
 Iid IxIndexHandle::upper_bound(const char *key) {
     std::string key_str(key, file_hdr_->col_tot_len_);
+    std::unique_lock<std::shared_mutex> lock(mem_index_latch_);
     auto it = mem_index_->upper_bound(key_str);
     scan_entries_.clear();
     for (; it != mem_index_->end(); ++it) {
@@ -410,6 +415,7 @@ Iid IxIndexHandle::range_end() const {
 std::vector<Rid> IxIndexHandle::collect_rids(const char *lower_key, bool has_lower, bool lower_inclusive,
                                              const char *upper_key, bool has_upper, bool upper_inclusive) const {
     std::vector<Rid> result;
+    std::shared_lock<std::shared_mutex> lock(mem_index_latch_);
     auto begin = mem_index_->begin();
     if (has_lower) {
         std::string key(lower_key, file_hdr_->col_tot_len_);
@@ -443,6 +449,7 @@ Iid IxIndexHandle::leaf_end() const {
  * @return Iid
  */
 Iid IxIndexHandle::leaf_begin() const {
+    std::unique_lock<std::shared_mutex> lock(mem_index_latch_);
     scan_entries_.clear();
     for (auto it = mem_index_->begin(); it != mem_index_->end(); ++it) {
         scan_entries_.push_back(it);
@@ -451,6 +458,7 @@ Iid IxIndexHandle::leaf_begin() const {
 }
 
 void IxIndexHandle::clear_entries() {
+    std::unique_lock<std::shared_mutex> lock(mem_index_latch_);
     mem_index_->clear();
     scan_entries_.clear();
 }

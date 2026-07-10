@@ -12,6 +12,8 @@ See the Mulan PSL v2 for more details. */
 
 #include <map>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 
 #include "ix_defs.h"
@@ -180,6 +182,7 @@ class IxIndexHandle {
     int fd_;                                    // 存储B+树的文件
     IxFileHdr* file_hdr_;                       // 存了root_page，但其初始化为2（第0页存FILE_HDR_PAGE，第1页存LEAF_HEADER_PAGE）
     std::mutex root_latch_;
+    mutable std::shared_mutex mem_index_latch_;
     std::unique_ptr<std::map<std::string, Rid, KeyComparator>> mem_index_;
     mutable std::vector<std::map<std::string, Rid, KeyComparator>::const_iterator> scan_entries_;
 
@@ -226,7 +229,10 @@ class IxIndexHandle {
 
     void clear_entries();
 
-    size_t memory_size() const { return mem_index_ == nullptr ? 0 : mem_index_->size(); }
+    size_t memory_size() const {
+        std::shared_lock<std::shared_mutex> lock(mem_index_latch_);
+        return mem_index_ == nullptr ? 0 : mem_index_->size();
+    }
 
     int GetFd() const { return fd_; }
 

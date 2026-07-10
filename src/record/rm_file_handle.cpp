@@ -17,6 +17,24 @@ std::unique_ptr<RmRecord> RmFileHandle::get_record(const Rid &rid, Context *cont
     return record;
 }
 
+std::unique_ptr<RmRecord> RmFileHandle::get_record_if_exists(const Rid &rid, Context *context) const {
+    (void)context;
+    if (rid.page_no < RM_FIRST_RECORD_PAGE || rid.page_no >= file_hdr_.num_pages ||
+        rid.slot_no < 0 || rid.slot_no >= file_hdr_.num_records_per_page) {
+        return nullptr;
+    }
+
+    RmPageHandle page_handle = fetch_page_handle(rid.page_no);
+    if (!Bitmap::is_set(page_handle.bitmap, rid.slot_no)) {
+        buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), false);
+        return nullptr;
+    }
+
+    auto record = std::make_unique<RmRecord>(file_hdr_.record_size, page_handle.get_slot(rid.slot_no));
+    buffer_pool_manager_->unpin_page(page_handle.page->get_page_id(), false);
+    return record;
+}
+
 Rid RmFileHandle::insert_record(char *buf, Context *context) {
     (void)context;
     RmPageHandle page_handle = create_insert_page_handle();

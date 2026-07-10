@@ -202,7 +202,7 @@ private:
         std::set<std::pair<int, int>> rids;
     };
 
-    std::mutex mvcc_latch_;
+    std::shared_mutex mvcc_latch_;
     std::map<VersionKey, std::vector<VersionRecord>> versions_;
     std::map<txn_id_t, std::vector<VersionKey>> txn_version_keys_;
     std::vector<PredicateRead> predicate_reads_;

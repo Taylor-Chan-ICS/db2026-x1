@@ -80,6 +80,8 @@ class RmFileHandle {
 
     std::unique_ptr<RmRecord> get_record(const Rid &rid, Context *context) const;
 
+    std::unique_ptr<RmRecord> get_record_if_exists(const Rid &rid, Context *context) const;
+
     Rid insert_record(char *buf, Context *context);
 
     Rid insert_record_with_log(char *buf, Context *context, const std::string &tab_name);
