@@ -26,6 +26,10 @@ Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager
         txn = new Transaction(next_txn_id_++);
     }
     txn->set_state(TransactionState::GROWING);
+    {
+        std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
+        txn->set_start_ts(last_commit_ts_.load());
+    }
     txn->set_serializable(default_serializable_);
     if (log_manager != nullptr) {
         BeginLogRecord log_record(txn->get_transaction_id());
@@ -33,26 +37,8 @@ Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager
         txn->set_prev_lsn(lsn);
     }
 
-    {
-        // Register the transaction while the snapshot timestamp is protected,
-        // so version pruning cannot miss a transaction that has already taken
-        // an older snapshot.
-        std::shared_lock<std::shared_mutex> mvcc_lock(mvcc_latch_);
-        txn->set_start_ts(last_commit_ts_.load());
-        std::unique_lock<std::mutex> txn_lock(latch_);
-        txn_map[txn->get_transaction_id()] = txn;
-    }
-    return txn;
-}
-
-Transaction *TransactionManager::detach_transaction(txn_id_t txn_id) {
     std::unique_lock<std::mutex> lock(latch_);
-    auto it = txn_map.find(txn_id);
-    if (it == txn_map.end()) {
-        return nullptr;
-    }
-    Transaction *txn = it->second;
-    txn_map.erase(it);
+    txn_map[txn->get_transaction_id()] = txn;
     return txn;
 }
 
@@ -85,51 +71,6 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
                         version.commit_ts = commit_ts;
                     }
                 }
-            }
-
-            timestamp_t oldest_active_ts = commit_ts;
-            {
-                std::unique_lock<std::mutex> txn_lock(latch_);
-                for (auto &[id, active_txn] : txn_map) {
-                    if (id == txn->get_transaction_id() || active_txn == nullptr ||
-                        active_txn->get_state() == TransactionState::COMMITTED ||
-                        active_txn->get_state() == TransactionState::ABORTED) {
-                        continue;
-                    }
-                    oldest_active_ts = std::min(oldest_active_ts, active_txn->get_start_ts());
-                }
-            }
-
-            auto touched_keys = keys_it->second;
-            std::sort(touched_keys.begin(), touched_keys.end());
-            touched_keys.erase(std::unique(touched_keys.begin(), touched_keys.end(),
-                                           [](const VersionKey &lhs, const VersionKey &rhs) {
-                                               return !(lhs < rhs) && !(rhs < lhs);
-                                           }),
-                               touched_keys.end());
-            for (auto &key : touched_keys) {
-                auto version_it = versions_.find(key);
-                if (version_it == versions_.end()) {
-                    continue;
-                }
-                auto &versions = version_it->second;
-                size_t anchor_index = versions.size();
-                for (size_t i = 0; i < versions.size(); ++i) {
-                    if (versions[i].commit_ts != INVALID_TS && versions[i].commit_ts <= oldest_active_ts &&
-                        (anchor_index == versions.size() ||
-                         versions[i].commit_ts >= versions[anchor_index].commit_ts)) {
-                        anchor_index = i;
-                    }
-                }
-                std::vector<VersionRecord> retained;
-                retained.reserve(versions.size());
-                for (size_t i = 0; i < versions.size(); ++i) {
-                    if (i == anchor_index || versions[i].commit_ts == INVALID_TS ||
-                        versions[i].commit_ts > oldest_active_ts) {
-                        retained.push_back(std::move(versions[i]));
-                    }
-                }
-                versions = std::move(retained);
             }
         } else {
             for (auto &[key, versions] : versions_) {
@@ -520,7 +461,6 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
     if (reader == writer || reader == INVALID_TXN_ID || writer == INVALID_TXN_ID) {
         return false;
     }
-    std::unique_lock<std::mutex> txn_lock(latch_);
     auto reader_it = txn_map.find(reader);
     auto writer_it = txn_map.find(writer);
     if (reader_it == txn_map.end() || writer_it == txn_map.end()) {
@@ -538,51 +478,28 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
 }
 
 void TransactionManager::remove_txn_metadata(txn_id_t txn_id) {
-    bool serializable = false;
-    {
-        std::unique_lock<std::mutex> txn_lock(latch_);
-        auto txn_it = txn_map.find(txn_id);
-        serializable = txn_it != txn_map.end() && txn_it->second != nullptr && txn_it->second->is_serializable();
-    }
-    {
-        std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
-        if (serializable) {
-            predicate_reads_.erase(
-                std::remove_if(predicate_reads_.begin(), predicate_reads_.end(),
-                               [&](const PredicateRead &read) { return read.txn_id == txn_id; }),
-                predicate_reads_.end());
-        }
-
-        auto keys_it = txn_version_keys_.find(txn_id);
-        if (keys_it != txn_version_keys_.end()) {
-            auto touched_keys = keys_it->second;
-            std::sort(touched_keys.begin(), touched_keys.end());
-            touched_keys.erase(std::unique(touched_keys.begin(), touched_keys.end(),
-                                           [](const VersionKey &lhs, const VersionKey &rhs) {
-                                               return !(lhs < rhs) && !(rhs < lhs);
-                                           }),
-                               touched_keys.end());
-            for (auto &key : touched_keys) {
-                auto version_it = versions_.find(key);
-                if (version_it == versions_.end()) {
-                    continue;
-                }
-                auto &versions = version_it->second;
-                versions.erase(std::remove_if(versions.begin(), versions.end(), [&](const VersionRecord &version) {
-                    return version.txn_id == txn_id && version.commit_ts == INVALID_TS;
-                }), versions.end());
-                if (versions.empty()) {
-                    versions_.erase(version_it);
-                }
-            }
-            txn_version_keys_.erase(keys_it);
+    std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
+    for (auto it = predicate_reads_.begin(); it != predicate_reads_.end();) {
+        if (it->txn_id == txn_id) {
+            it = predicate_reads_.erase(it);
+        } else {
+            ++it;
         }
     }
-    if (serializable) {
-        std::unique_lock<std::mutex> txn_lock(latch_);
-        for (auto &[id, txn] : txn_map) {
-            txn->rw_in().erase(txn_id);
-            txn->rw_out().erase(txn_id);
+    for (auto it = versions_.begin(); it != versions_.end();) {
+        auto &versions = it->second;
+        versions.erase(std::remove_if(versions.begin(), versions.end(), [&](const VersionRecord &version) {
+            return version.txn_id == txn_id && version.commit_ts == INVALID_TS;
+        }), versions.end());
+        if (versions.empty()) {
+            it = versions_.erase(it);
+        } else {
+            ++it;
         }
+    }
+    txn_version_keys_.erase(txn_id);
+    for (auto &[id, txn] : txn_map) {
+        txn->rw_in().erase(txn_id);
+        txn->rw_out().erase(txn_id);
     }
 }

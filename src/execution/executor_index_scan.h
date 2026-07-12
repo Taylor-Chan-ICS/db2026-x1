@@ -51,22 +51,6 @@ class IndexScanExecutor : public AbstractExecutor {
                context_->txn_->get_state() != TransactionState::ABORTED;
     }
 
-    void record_matched_read_if_needed() {
-        if (!should_record_read()) {
-            return;
-        }
-        std::vector<Rid> filtered;
-        filtered.reserve(matched_rids_.size());
-        for (auto &candidate : matched_rids_) {
-            auto rec = txn_manager_->get_visible_record(real_tab_name_, candidate, context_);
-            if (rec != nullptr && record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
-                filtered.push_back(candidate);
-            }
-        }
-        matched_rids_ = std::move(filtered);
-        txn_manager_->record_select_read(real_tab_name_, fed_conds_, cols_, matched_rids_, context_);
-    }
-
     void advance_to_next_match() {
         current_rec_.reset();
         isend_ = true;
@@ -154,31 +138,6 @@ class IndexScanExecutor : public AbstractExecutor {
         isend_ = true;
 
         auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(real_tab_name_, index_meta_.cols)).get();
-        std::vector<char> point_key(index_meta_.col_tot_len);
-        int point_offset = 0;
-        bool full_equality = true;
-        for (auto &col : index_meta_.cols) {
-            const Condition *eq = nullptr;
-            for (auto &cond : fed_conds_) {
-                if (condition_on_col(cond, col.name) && cond.op == OP_EQ) {
-                    eq = &cond;
-                    break;
-                }
-            }
-            if (eq == nullptr) {
-                full_equality = false;
-                break;
-            }
-            memcpy(point_key.data() + point_offset, eq->rhs_val.raw->data, col.len);
-            point_offset += col.len;
-        }
-        if (full_equality) {
-            ih->get_value(point_key.data(), &matched_rids_, context_ == nullptr ? nullptr : context_->txn_);
-            record_matched_read_if_needed();
-            advance_to_next_match();
-            return;
-        }
-
         std::vector<char> lower(index_meta_.col_tot_len);
         std::vector<char> upper(index_meta_.col_tot_len);
         int offset = 0;
@@ -256,7 +215,24 @@ class IndexScanExecutor : public AbstractExecutor {
 
         matched_rids_ = ih->collect_rids(lower.data(), has_lower, lower_inclusive,
                                          upper.data(), has_upper, upper_inclusive);
-        record_matched_read_if_needed();
+        std::sort(matched_rids_.begin(), matched_rids_.end(), [](const Rid &lhs, const Rid &rhs) {
+            if (lhs.page_no != rhs.page_no) {
+                return lhs.page_no < rhs.page_no;
+            }
+            return lhs.slot_no < rhs.slot_no;
+        });
+        if (should_record_read()) {
+            std::vector<Rid> filtered;
+            filtered.reserve(matched_rids_.size());
+            for (auto &candidate : matched_rids_) {
+                auto rec = txn_manager_->get_visible_record(real_tab_name_, candidate, context_);
+                if (rec != nullptr && record_satisfies_conds(rec.get(), cols_, fed_conds_)) {
+                    filtered.push_back(candidate);
+                }
+            }
+            matched_rids_ = std::move(filtered);
+            txn_manager_->record_select_read(real_tab_name_, fed_conds_, cols_, matched_rids_, context_);
+        }
         advance_to_next_match();
     }
 

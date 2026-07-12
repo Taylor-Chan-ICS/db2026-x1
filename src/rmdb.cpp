@@ -48,6 +48,7 @@ auto ql_manager = std::make_unique<QlManager>(sm_manager.get(), txn_manager.get(
 auto log_manager = std::make_unique<LogManager>(disk_manager.get());
 auto recovery = std::make_unique<RecoveryManager>(disk_manager.get(), buffer_pool_manager.get(), sm_manager.get());
 auto portal = std::make_unique<Portal>(sm_manager.get());
+auto analyze = std::make_unique<Analyze>(sm_manager.get());
 std::shared_mutex checkpoint_mutex;
 pthread_mutex_t *buffer_mutex;
 pthread_mutex_t *sockfd_mutex;
@@ -74,34 +75,13 @@ void sigint_handler(int signo) {
 // 判断当前正在执行的是显式事务还是单条SQL语句的事务，并更新事务ID
 void SetTransaction(txn_id_t *txn_id, Context *context) {
     context->txn_ = (*txn_id == INVALID_TXN_ID) ? nullptr : txn_manager->get_transaction(*txn_id);
-    if (context->txn_ != nullptr &&
-        (context->txn_->get_state() == TransactionState::COMMITTED ||
-         context->txn_->get_state() == TransactionState::ABORTED)) {
-        Transaction *finished = txn_manager->detach_transaction(context->txn_->get_transaction_id());
-        delete finished;
-        context->txn_ = nullptr;
-        *txn_id = INVALID_TXN_ID;
-    }
-    if(context->txn_ == nullptr) {
+    if(context->txn_ == nullptr || context->txn_->get_state() == TransactionState::COMMITTED ||
+        context->txn_->get_state() == TransactionState::ABORTED) {
         context->txn_ = txn_manager->begin(nullptr, context->log_mgr_);
         *txn_id = context->txn_->get_transaction_id();
         context->txn_->set_txn_mode(false);
         context->txn_->set_serializable(context->session_serializable_);
     }
-}
-
-void ReleaseFinishedTransaction(txn_id_t *txn_id, Context *context) {
-    if (context == nullptr || context->txn_ == nullptr) {
-        return;
-    }
-    auto state = context->txn_->get_state();
-    if (state != TransactionState::COMMITTED && state != TransactionState::ABORTED) {
-        return;
-    }
-    Transaction *finished = txn_manager->detach_transaction(context->txn_->get_transaction_id());
-    delete finished;
-    context->txn_ = nullptr;
-    *txn_id = INVALID_TXN_ID;
 }
 
 void *client_handler(void *sock_fd) {
@@ -119,7 +99,11 @@ void *client_handler(void *sock_fd) {
     txn_id_t txn_id = INVALID_TXN_ID;
     bool session_serializable = false;
 
+    std::string output = "establish client connection, sockfd: " + std::to_string(fd) + "\n";
+    std::cout << output;
+
     while (true) {
+        std::cout << "Waiting for request..." << std::endl;
         memset(data_recv, 0, BUFFER_LENGTH);
 
         i_recvBytes = read(fd, data_recv, BUFFER_LENGTH);
@@ -133,7 +117,10 @@ void *client_handler(void *sock_fd) {
             break;
         }
         
+        printf("i_recvBytes: %d \n ", i_recvBytes);
+
         if (strcmp(data_recv, "exit") == 0) {
+            std::cout << "Client exit." << std::endl;
             break;
         }
         if (strcmp(data_recv, "crash") == 0) {
@@ -141,11 +128,13 @@ void *client_handler(void *sock_fd) {
             exit(1);
         }
 
+        std::cout << "Read from client " << fd << ": " << data_recv << std::endl;
+
         memset(data_send, '\0', BUFFER_LENGTH);
         offset = 0;
 
         // 开启事务，初始化系统所需的上下文信息（包括事务对象指针、锁管理器指针、日志管理器指针、存放结果的buffer、记录结果长度的变量）
-        auto context = std::make_unique<Context>(lock_manager.get(), log_manager.get(), nullptr, data_send, &offset);
+        Context *context = new Context(lock_manager.get(), log_manager.get(), nullptr, data_send, &offset);
         context->session_serializable_ = session_serializable;
         context->skip_wal_flush_ = true;
         bool static_checkpoint_request = IsStaticCheckpointSql(data_recv);
@@ -156,28 +145,26 @@ void *client_handler(void *sock_fd) {
         } else {
             checkpoint_shared_lock.lock();
         }
-        SetTransaction(&txn_id, context.get());
+        SetTransaction(&txn_id, context);
 
-        std::shared_ptr<ast::TreeNode> parse_tree;
+        // 用于判断是否已经调用了yy_delete_buffer来删除buf
+        bool finish_analyze = false;
         pthread_mutex_lock(buffer_mutex);
         YY_BUFFER_STATE buf = yy_scan_string(data_recv);
         int parse_result = yyparse();
         if (parse_result == 0) {
-            parse_tree = ast::parse_tree;
-        }
-        yy_delete_buffer(buf);
-        pthread_mutex_unlock(buffer_mutex);
-        if (parse_result == 0) {
-            if (parse_tree != nullptr) {
+            if (ast::parse_tree != nullptr) {
                 try {
                     // analyze and rewrite
-                    Analyze request_analyze(sm_manager.get());
-                    std::shared_ptr<Query> query = request_analyze.do_analyze(parse_tree);
+                    std::shared_ptr<Query> query = analyze->do_analyze(ast::parse_tree);
+                    yy_delete_buffer(buf);
+                    finish_analyze = true;
+                    pthread_mutex_unlock(buffer_mutex);
                     // 优化器
-                    std::shared_ptr<Plan> plan = optimizer->plan_query(query, context.get());
+                    std::shared_ptr<Plan> plan = optimizer->plan_query(query, context);
                     // portal
-                    std::shared_ptr<PortalStmt> portalStmt = portal->start(plan, context.get());
-                    portal->run(portalStmt, ql_manager.get(), &txn_id, context.get());
+                    std::shared_ptr<PortalStmt> portalStmt = portal->start(plan, context);
+                    portal->run(portalStmt, ql_manager.get(), &txn_id, context);
                     session_serializable = context->session_serializable_;
                     portal->drop();
                 } catch (TransactionAbortException &e) {
@@ -190,6 +177,7 @@ void *client_handler(void *sock_fd) {
                     // 回滚事务
                     txn_manager->abort(context->txn_, log_manager.get());
                     txn_id = INVALID_TXN_ID;
+                    std::cout << e.GetInfo() << std::endl;
 
                     std::fstream outfile;
                     if (output_file_enabled.load()) {
@@ -199,6 +187,8 @@ void *client_handler(void *sock_fd) {
                     }
                 } catch (RMDBError &e) {
                     // 遇到异常，需要打印failure到output.txt文件中，并发异常信息返回给客户端
+                    std::cerr << e.what() << std::endl;
+
                     memcpy(data_send, e.what(), e.get_msg_len());
                     data_send[e.get_msg_len()] = '\n';
                     data_send[e.get_msg_len() + 1] = '\0';
@@ -235,6 +225,10 @@ void *client_handler(void *sock_fd) {
                 outfile.close();
             }
         }
+        if(finish_analyze == false) {
+            yy_delete_buffer(buf);
+            pthread_mutex_unlock(buffer_mutex);
+        }
         // future TODO: 格式化 sql_handler.result, 传给客户端
         // send result with fixed format, use protobuf in the future
         if (write(fd, data_send, offset + 1) == -1) {
@@ -247,20 +241,10 @@ void *client_handler(void *sock_fd) {
         {
             txn_manager->commit(context->txn_, context->log_mgr_);
         }
-        ReleaseFinishedTransaction(&txn_id, context.get());
     }
 
     // Clear
-    if (txn_id != INVALID_TXN_ID) {
-        Transaction *txn = txn_manager->get_transaction(txn_id);
-        if (txn != nullptr && txn->get_state() != TransactionState::COMMITTED &&
-            txn->get_state() != TransactionState::ABORTED) {
-            txn_manager->abort(txn, log_manager.get());
-        }
-        Transaction *finished = txn_manager->detach_transaction(txn_id);
-        delete finished;
-    }
-    delete[] data_send;
+    std::cout << "Terminating current client_connection..." << std::endl;
     close(fd);           // close a file descriptor.
     pthread_exit(NULL);  // terminate calling thread!
 }
