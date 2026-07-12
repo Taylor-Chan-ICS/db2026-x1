@@ -9,6 +9,7 @@ MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 See the Mulan PSL v2 for more details. */
 
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <readline/history.h>
 #include <readline/readline.h>
 #include <setjmp.h>
@@ -29,7 +30,7 @@ See the Mulan PSL v2 for more details. */
 #include "analyze/analyze.h"
 
 #define SOCK_PORT 8765
-#define MAX_CONN_LIMIT 8
+#define MAX_CONN_LIMIT 64
 
 static bool should_exit = false;
 std::atomic<bool> output_file_enabled{true};
@@ -99,36 +100,24 @@ void *client_handler(void *sock_fd) {
     txn_id_t txn_id = INVALID_TXN_ID;
     bool session_serializable = false;
 
-    std::string output = "establish client connection, sockfd: " + std::to_string(fd) + "\n";
-    std::cout << output;
-
     while (true) {
-        std::cout << "Waiting for request..." << std::endl;
         memset(data_recv, 0, BUFFER_LENGTH);
 
         i_recvBytes = read(fd, data_recv, BUFFER_LENGTH);
 
         if (i_recvBytes == 0) {
-            std::cout << "Maybe the client has closed" << std::endl;
             break;
         }
         if (i_recvBytes == -1) {
-            std::cout << "Client read error!" << std::endl;
             break;
         }
-        
-        printf("i_recvBytes: %d \n ", i_recvBytes);
 
         if (strcmp(data_recv, "exit") == 0) {
-            std::cout << "Client exit." << std::endl;
             break;
         }
         if (strcmp(data_recv, "crash") == 0) {
-            std::cout << "Server crash" << std::endl;
             exit(1);
         }
-
-        std::cout << "Read from client " << fd << ": " << data_recv << std::endl;
 
         memset(data_send, '\0', BUFFER_LENGTH);
         offset = 0;
@@ -147,19 +136,22 @@ void *client_handler(void *sock_fd) {
         }
         SetTransaction(&txn_id, context);
 
-        // 用于判断是否已经调用了yy_delete_buffer来删除buf
-        bool finish_analyze = false;
+        // flex/bison 使用全局状态，解析必须串行；但语义分析及之后的阶段
+        // 只读取共享 catalog，移出全局锁以提升多连接并发度
         pthread_mutex_lock(buffer_mutex);
         YY_BUFFER_STATE buf = yy_scan_string(data_recv);
         int parse_result = yyparse();
+        std::shared_ptr<ast::TreeNode> parse_tree_local =
+            parse_result == 0 ? ast::parse_tree : nullptr;
+        yy_delete_buffer(buf);
+        pthread_mutex_unlock(buffer_mutex);
         if (parse_result == 0) {
-            if (ast::parse_tree != nullptr) {
+            if (parse_tree_local != nullptr) {
                 try {
                     // analyze and rewrite
-                    std::shared_ptr<Query> query = analyze->do_analyze(ast::parse_tree);
-                    yy_delete_buffer(buf);
-                    finish_analyze = true;
-                    pthread_mutex_unlock(buffer_mutex);
+                    // Analyze 内部有 per-query 状态，必须每条语句使用独立实例以保证线程安全
+                    Analyze local_analyze(sm_manager.get());
+                    std::shared_ptr<Query> query = local_analyze.do_analyze(parse_tree_local);
                     // 优化器
                     std::shared_ptr<Plan> plan = optimizer->plan_query(query, context);
                     // portal
@@ -177,7 +169,6 @@ void *client_handler(void *sock_fd) {
                     // 回滚事务
                     txn_manager->abort(context->txn_, log_manager.get());
                     txn_id = INVALID_TXN_ID;
-                    std::cout << e.GetInfo() << std::endl;
 
                     std::fstream outfile;
                     if (output_file_enabled.load()) {
@@ -187,8 +178,6 @@ void *client_handler(void *sock_fd) {
                     }
                 } catch (RMDBError &e) {
                     // 遇到异常，需要打印failure到output.txt文件中，并发异常信息返回给客户端
-                    std::cerr << e.what() << std::endl;
-
                     memcpy(data_send, e.what(), e.get_msg_len());
                     data_send[e.get_msg_len()] = '\n';
                     data_send[e.get_msg_len() + 1] = '\0';
@@ -225,27 +214,48 @@ void *client_handler(void *sock_fd) {
                 outfile.close();
             }
         }
-        if(finish_analyze == false) {
-            yy_delete_buffer(buf);
-            pthread_mutex_unlock(buffer_mutex);
-        }
-        // future TODO: 格式化 sql_handler.result, 传给客户端
-        // send result with fixed format, use protobuf in the future
-        if (write(fd, data_send, offset + 1) == -1) {
-            break;
-        }
-        // 如果是单挑语句，需要按照一个完整的事务来执行，所以执行完当前语句后，自动提交事务
+        // 如果是单条语句，需要按照一个完整的事务来执行，所以执行完当前语句后，自动提交事务
+        // 注意：必须先提交再回复客户端，保证客户端收到成功响应时事务已提交（跨连接读己之写）
         if(context->txn_ != nullptr && context->txn_->get_txn_mode() == false &&
            context->txn_->get_state() != TransactionState::COMMITTED &&
            context->txn_->get_state() != TransactionState::ABORTED)
         {
             txn_manager->commit(context->txn_, context->log_mgr_);
         }
+        // future TODO: 格式化 sql_handler.result, 传给客户端
+        // send result with fixed format, use protobuf in the future
+        bool write_failed = write(fd, data_send, offset + 1) == -1;
+        // 回收已结束事务的对象，避免长时间压测下内存无限增长
+        if (context->txn_ != nullptr) {
+            txn_id_t finished_id = context->txn_->get_transaction_id();
+            TransactionState state = context->txn_->get_state();
+            if (state == TransactionState::COMMITTED || state == TransactionState::ABORTED) {
+                txn_manager->release_transaction(finished_id);
+                if (txn_id == finished_id) {
+                    txn_id = INVALID_TXN_ID;
+                }
+            }
+        }
+        delete context;
+        if (write_failed) {
+            break;
+        }
+    }
+
+    // 连接断开时回滚未结束的显式事务，避免其阻塞版本回收
+    if (txn_id != INVALID_TXN_ID) {
+        Transaction *open_txn = txn_manager->get_transaction(txn_id);
+        if (open_txn != nullptr && open_txn->get_state() != TransactionState::COMMITTED &&
+            open_txn->get_state() != TransactionState::ABORTED) {
+            txn_manager->abort(open_txn, log_manager.get());
+        }
+        txn_manager->release_transaction(txn_id);
+        txn_id = INVALID_TXN_ID;
     }
 
     // Clear
-    std::cout << "Terminating current client_connection..." << std::endl;
     close(fd);           // close a file descriptor.
+    delete[] data_send;
     pthread_exit(NULL);  // terminate calling thread!
 }
 
@@ -284,7 +294,6 @@ void start_server() {
     }
 
     while (!should_exit) {
-        std::cout << "Waiting for new connection..." << std::endl;
         pthread_t thread_id;
         struct sockaddr_in s_addr_client {};
         int client_length = sizeof(s_addr_client);
@@ -301,6 +310,9 @@ void start_server() {
             std::cout << "Accept error!" << std::endl;
             continue;  // ignore current socket ,continue while loop.
         }
+        // 禁用 Nagle 算法：TPCC 负载为高频小包请求-响应，Nagle+延迟ACK会显著放大每条语句的往返延迟
+        int nodelay = 1;
+        setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
         
         // 和客户端建立连接，并开启一个线程负责处理客户端请求
         if (pthread_create(&thread_id, nullptr, &client_handler, (void *)(&sockfd)) != 0) {

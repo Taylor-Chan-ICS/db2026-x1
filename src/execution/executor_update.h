@@ -76,22 +76,30 @@ class UpdateExecutor : public AbstractExecutor {
             }
             txn_manager_->before_write(tab_name_, rid, rec.get(), new_rec.get(), false, context_);
 
-            for (auto &index : tab_.indexes) {
-                auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
-                auto old_key = SmManager::make_index_key(index, rec->data);
-                auto new_key = SmManager::make_index_key(index, new_rec->data);
-                if (memcmp(old_key.data(), new_key.data(), index.col_tot_len) != 0) {
+            // 预先计算新旧索引键，仅当索引键发生变化时才需要维护索引
+            size_t index_num = tab_.indexes.size();
+            std::vector<IxIndexHandle *> index_handles(index_num);
+            std::vector<std::vector<char>> old_keys(index_num);
+            std::vector<std::vector<char>> new_keys(index_num);
+            std::vector<bool> key_changed(index_num, false);
+            for (size_t i = 0; i < index_num; ++i) {
+                auto &index = tab_.indexes[i];
+                index_handles[i] = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
+                old_keys[i] = SmManager::make_index_key(index, rec->data);
+                new_keys[i] = SmManager::make_index_key(index, new_rec->data);
+                key_changed[i] = memcmp(old_keys[i].data(), new_keys[i].data(), index.col_tot_len) != 0;
+                if (key_changed[i]) {
                     std::vector<Rid> existing;
-                    if (ih->get_value(new_key.data(), &existing, context_->txn_)) {
+                    if (index_handles[i]->get_value(new_keys[i].data(), &existing, context_->txn_)) {
                         throw RMDBError("Duplicate key violates unique index");
                     }
                 }
             }
 
-            for (auto &index : tab_.indexes) {
-                auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
-                auto key = SmManager::make_index_key(index, rec->data);
-                ih->delete_entry(key.data(), context_->txn_);
+            for (size_t i = 0; i < index_num; ++i) {
+                if (key_changed[i]) {
+                    index_handles[i]->delete_entry(old_keys[i].data(), context_->txn_);
+                }
             }
 
             if (context_->txn_ != nullptr) {
@@ -106,10 +114,10 @@ class UpdateExecutor : public AbstractExecutor {
             }
             fh_->update_record(rid, new_rec->data, context_);
 
-            for (auto &index : tab_.indexes) {
-                auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
-                auto key = SmManager::make_index_key(index, new_rec->data);
-                ih->insert_entry(key.data(), rid, context_->txn_);
+            for (size_t i = 0; i < index_num; ++i) {
+                if (key_changed[i]) {
+                    index_handles[i]->insert_entry(new_keys[i].data(), rid, context_->txn_);
+                }
             }
             txn_manager_->record_write(tab_name_, rid, new_rec.get(), false, context_);
         }

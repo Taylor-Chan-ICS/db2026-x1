@@ -11,6 +11,7 @@ See the Mulan PSL v2 for more details. */
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -104,14 +105,15 @@ public:
         if(txn_id == INVALID_TXN_ID) return nullptr;
         
         std::unique_lock<std::mutex> lock(latch_);
-        assert(TransactionManager::txn_map.find(txn_id) != TransactionManager::txn_map.end());
-        auto *res = TransactionManager::txn_map[txn_id];
-        lock.unlock();
-        assert(res != nullptr);
-        assert(res->get_thread_id() == std::this_thread::get_id());
-
-        return res;
+        auto it = TransactionManager::txn_map.find(txn_id);
+        if (it == TransactionManager::txn_map.end()) {
+            return nullptr;
+        }
+        return it->second;
     }
+
+    // 由拥有该事务的连接线程在事务结束且不再使用后调用，回收事务对象内存
+    void release_transaction(txn_id_t txn_id);
 
     static std::unordered_map<txn_id_t, Transaction *> txn_map;     // 全局事务表，存放事务ID与事务对象的映射关系
     std::shared_mutex txn_map_mutex_;
@@ -206,5 +208,17 @@ private:
     std::map<txn_id_t, std::vector<VersionKey>> txn_version_keys_;
     std::vector<PredicateRead> predicate_reads_;
 
+    // 活跃事务的 start_ts 集合（受 mvcc_latch_ 保护），用于计算版本回收水位线
+    std::multiset<timestamp_t> active_start_ts_;
+    // 等待回收的版本键（记录版本的 commit_ts），当水位线越过 commit_ts 后即可尝试回收
+    std::deque<std::pair<timestamp_t, VersionKey>> gc_queue_;
+
+    // 调用方须持有 mvcc_latch_ 独占锁
+    timestamp_t watermark_unlocked() const {
+        return active_start_ts_.empty() ? last_commit_ts_.load() : *active_start_ts_.begin();
+    }
+    // 调用方须持有 mvcc_latch_ 独占锁：回收所有快照都不再需要的已提交版本
+    void gc_versions_unlocked();
+
     bool add_rw_dependency(txn_id_t reader, txn_id_t writer);
-    void remove_txn_metadata(txn_id_t txn_id);};
+    void remove_txn_metadata(Transaction *txn);};

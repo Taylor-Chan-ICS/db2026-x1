@@ -1,7 +1,10 @@
 #include "transaction_manager.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <limits>
+#include <thread>
 #include <unordered_set>
 
 #include "execution/executor_common.h"
@@ -27,15 +30,13 @@ Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager
     }
     txn->set_state(TransactionState::GROWING);
     {
-        std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
+        std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
         txn->set_start_ts(last_commit_ts_.load());
+        active_start_ts_.insert(txn->get_start_ts());
     }
     txn->set_serializable(default_serializable_);
-    if (log_manager != nullptr) {
-        BeginLogRecord log_record(txn->get_transaction_id());
-        lsn_t lsn = log_manager->add_log_to_buffer(&log_record);
-        txn->set_prev_lsn(lsn);
-    }
+    // BEGIN 日志延迟到第一条 DML 写日志前再补写（见各 DML 执行器），
+    // 只读事务因此完全不产生日志
 
     std::unique_lock<std::mutex> lock(latch_);
     txn_map[txn->get_transaction_id()] = txn;
@@ -46,7 +47,8 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
     if (txn == nullptr) {
         return;
     }
-    if (log_manager != nullptr) {
+    // 只读事务没有写过任何日志（prev_lsn 无效），无需写 COMMIT 记录和刷盘
+    if (log_manager != nullptr && txn->get_prev_lsn() != INVALID_LSN) {
         CommitLogRecord log_record(txn->get_transaction_id());
         log_record.prev_lsn_ = txn->get_prev_lsn();
         lsn_t lsn = log_manager->add_log_to_buffer(&log_record);
@@ -71,20 +73,12 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
                         version.commit_ts = commit_ts;
                     }
                 }
-            }
-        } else {
-            for (auto &[key, versions] : versions_) {
-                (void)key;
-                for (auto &version : versions) {
-                    if (version.txn_id == txn->get_transaction_id() && version.commit_ts == INVALID_TS) {
-                        version.commit_ts = commit_ts;
-                    }
-                }
+                gc_queue_.emplace_back(commit_ts, key);
             }
         }
     }
     ClearWriteSet(txn);
-    remove_txn_metadata(txn->get_transaction_id());
+    remove_txn_metadata(txn);
     txn->set_state(TransactionState::COMMITTED);
 }
 
@@ -134,22 +128,22 @@ void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
                     for (auto &index : tab.indexes) {
                         auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name, index.cols)).get();
                         auto cur_key = SmManager::make_index_key(index, cur_rec->data);
-                        ih->delete_entry_if_matches(cur_key.data(), rid, txn);
-                    }
-                    fh->update_record(rid, old_rec.data, nullptr);
-                    for (auto &index : tab.indexes) {
-                        auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name, index.cols)).get();
                         auto old_key = SmManager::make_index_key(index, old_rec.data);
+                        if (memcmp(cur_key.data(), old_key.data(), index.col_tot_len) == 0) {
+                            continue;
+                        }
+                        ih->delete_entry_if_matches(cur_key.data(), rid, txn);
                         ih->insert_entry(old_key.data(), rid, txn);
                     }
+                    fh->update_record(rid, old_rec.data, nullptr);
                 }
                 break;
             }
         }
     }
     ClearWriteSet(txn);
-    remove_txn_metadata(txn->get_transaction_id());
-    if (log_manager != nullptr) {
+    remove_txn_metadata(txn);
+    if (log_manager != nullptr && txn->get_prev_lsn() != INVALID_LSN) {
         AbortLogRecord log_record(txn->get_transaction_id());
         log_record.prev_lsn_ = txn->get_prev_lsn();
         lsn_t lsn = log_manager->add_log_to_buffer(&log_record);
@@ -270,12 +264,15 @@ std::vector<Rid> TransactionManager::get_all_rids(const std::string &tab_name, C
         result.push_back(rid);
     }
     std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
-    for (auto &[key, versions] : versions_) {
-        if (key.tab_name != tab_name || seen.count(rid_key(key.rid)) > 0) {
+    auto range_it = versions_.lower_bound(
+        VersionKey{tab_name, Rid{std::numeric_limits<int>::min(), std::numeric_limits<int>::min()}});
+    for (; range_it != versions_.end() && range_it->first.tab_name == tab_name; ++range_it) {
+        const Rid &rid = range_it->first.rid;
+        if (seen.count(rid_key(rid)) > 0) {
             continue;
         }
-        seen.insert(rid_key(key.rid));
-        result.push_back(key.rid);
+        seen.insert(rid_key(rid));
+        result.push_back(rid);
     }
     return result;
 }
@@ -325,6 +322,12 @@ bool TransactionManager::before_write(const std::string &tab_name, const Rid &ri
     if (txn == nullptr) {
         return true;
     }
+    // 遇到其他事务尚未提交的版本时，先做有界等待：若对方回滚则本事务可以继续，
+    // 只有对方最终提交（快照隔离的先提交者获胜）或等待超时才 abort
+    static constexpr int kWaitStepUs = 100;
+    static constexpr int kMaxWaitUs = 20000;
+    int waited_us = 0;
+
     std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
     VersionKey key{tab_name, rid};
     auto it = versions_.find(key);
@@ -337,27 +340,32 @@ bool TransactionManager::before_write(const std::string &tab_name, const Rid &ri
         versions_[key].push_back(std::move(base_version));
         it = versions_.find(key);
     }
-    if (is_insert && it != versions_.end()) {
+    while (it != versions_.end()) {
+        bool in_flight_conflict = false;
         for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
             if (vit->txn_id == txn->get_transaction_id()) {
                 break;
             }
-            if (vit->commit_ts == INVALID_TS || vit->commit_ts > txn->get_start_ts()) {
-                throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
-            }
-            break;
-        }
-    }
-    if (!is_insert && it != versions_.end()) {
-        for (auto vit = it->second.rbegin(); vit != it->second.rend(); ++vit) {
-            if (vit->txn_id == txn->get_transaction_id()) {
+            if (vit->commit_ts == INVALID_TS) {
+                in_flight_conflict = true;
                 break;
             }
-            if (vit->commit_ts == INVALID_TS || vit->commit_ts > txn->get_start_ts()) {
+            if (vit->commit_ts > txn->get_start_ts()) {
                 throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
             }
             break;
         }
+        if (!in_flight_conflict) {
+            break;
+        }
+        if (waited_us >= kMaxWaitUs) {
+            throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
+        }
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::microseconds(kWaitStepUs));
+        waited_us += kWaitStepUs;
+        lock.lock();
+        it = versions_.find(key);
     }
     VersionRecord version;
     version.txn_id = txn->get_transaction_id();
@@ -398,11 +406,18 @@ void TransactionManager::check_insert_write_conflict(const std::string &tab_name
         return;
     }
     TabMeta &tab = sm_manager_->db_.get_table(tab_name);
+    // 预先计算待插入记录在每个索引上的键，避免在版本链循环中重复计算
+    std::vector<std::vector<char>> lhs_keys;
+    lhs_keys.reserve(tab.indexes.size());
+    for (auto &index : tab.indexes) {
+        lhs_keys.push_back(SmManager::make_index_key(index, rec->data));
+    }
     std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
-    for (auto &[key, versions] : versions_) {
-        if (key.tab_name != tab_name) {
-            continue;
-        }
+    // versions_ 按 (表名, rid) 有序，直接定位到本表的区间
+    auto range_it = versions_.lower_bound(
+        VersionKey{tab_name, Rid{std::numeric_limits<int>::min(), std::numeric_limits<int>::min()}});
+    for (; range_it != versions_.end() && range_it->first.tab_name == tab_name; ++range_it) {
+        auto &versions = range_it->second;
         for (auto vit = versions.rbegin(); vit != versions.rend(); ++vit) {
             if (vit->txn_id == txn->get_transaction_id() || vit->record == nullptr) {
                 continue;
@@ -417,10 +432,10 @@ void TransactionManager::check_insert_write_conflict(const std::string &tab_name
                     throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
                 }
             } else {
-                for (auto &index : tab.indexes) {
-                    auto lhs_key = SmManager::make_index_key(index, rec->data);
+                for (size_t i = 0; i < tab.indexes.size(); ++i) {
+                    auto &index = tab.indexes[i];
                     auto rhs_key = SmManager::make_index_key(index, vit->record->data);
-                    if (memcmp(lhs_key.data(), rhs_key.data(), index.col_tot_len) == 0) {
+                    if (memcmp(lhs_keys[i].data(), rhs_key.data(), index.col_tot_len) == 0) {
                         throw TransactionAbortException(txn->get_transaction_id(), AbortReason::WRITE_CONFLICT);
                     }
                 }
@@ -477,29 +492,120 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
     return writer_txn->rw_out().count(reader) > 0 || reader_txn->rw_in().count(writer) > 0;
 }
 
-void TransactionManager::remove_txn_metadata(txn_id_t txn_id) {
+void TransactionManager::remove_txn_metadata(Transaction *txn) {
+    txn_id_t txn_id = txn->get_transaction_id();
     std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
-    for (auto it = predicate_reads_.begin(); it != predicate_reads_.end();) {
-        if (it->txn_id == txn_id) {
-            it = predicate_reads_.erase(it);
-        } else {
-            ++it;
+    if (!predicate_reads_.empty()) {
+        for (auto it = predicate_reads_.begin(); it != predicate_reads_.end();) {
+            if (it->txn_id == txn_id) {
+                it = predicate_reads_.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
-    for (auto it = versions_.begin(); it != versions_.end();) {
+    // 只处理本事务写过的键，移除本事务未提交的版本（abort 路径），已提交版本交由 GC 回收
+    auto keys_it = txn_version_keys_.find(txn_id);
+    if (keys_it != txn_version_keys_.end()) {
+        timestamp_t now_ts = last_commit_ts_.load();
+        for (auto &key : keys_it->second) {
+            auto it = versions_.find(key);
+            if (it == versions_.end()) {
+                continue;
+            }
+            auto &versions = it->second;
+            bool had_uncommitted = false;
+            versions.erase(std::remove_if(versions.begin(), versions.end(), [&](const VersionRecord &version) {
+                bool remove = version.txn_id == txn_id && version.commit_ts == INVALID_TS;
+                had_uncommitted |= remove;
+                return remove;
+            }), versions.end());
+            if (versions.empty()) {
+                versions_.erase(it);
+            } else if (had_uncommitted) {
+                // abort 后残留的已提交版本也需要一次 GC 机会
+                gc_queue_.emplace_back(now_ts, key);
+            }
+        }
+        txn_version_keys_.erase(keys_it);
+    }
+    // 清理串行化模式下的读写依赖：只访问与本事务相关的事务
+    if (!txn->rw_in().empty() || !txn->rw_out().empty()) {
+        std::unique_lock<std::mutex> map_lock(latch_);
+        auto erase_back_refs = [&](std::set<txn_id_t> &peers, bool erase_out) {
+            for (txn_id_t peer_id : peers) {
+                auto peer_it = txn_map.find(peer_id);
+                if (peer_it == txn_map.end() || peer_it->second == nullptr) {
+                    continue;
+                }
+                if (erase_out) {
+                    peer_it->second->rw_out().erase(txn_id);
+                } else {
+                    peer_it->second->rw_in().erase(txn_id);
+                }
+            }
+        };
+        erase_back_refs(txn->rw_in(), true);
+        erase_back_refs(txn->rw_out(), false);
+        txn->rw_in().clear();
+        txn->rw_out().clear();
+    }
+    // 事务结束，从活跃集合中移除其 start_ts 并推进版本回收
+    auto ts_it = active_start_ts_.find(txn->get_start_ts());
+    if (ts_it != active_start_ts_.end()) {
+        active_start_ts_.erase(ts_it);
+    }
+    gc_versions_unlocked();
+}
+
+void TransactionManager::gc_versions_unlocked() {
+    timestamp_t watermark = watermark_unlocked();
+    while (!gc_queue_.empty() && gc_queue_.front().first <= watermark) {
+        VersionKey key = std::move(gc_queue_.front().second);
+        gc_queue_.pop_front();
+        auto it = versions_.find(key);
+        if (it == versions_.end()) {
+            continue;
+        }
         auto &versions = it->second;
-        versions.erase(std::remove_if(versions.begin(), versions.end(), [&](const VersionRecord &version) {
-            return version.txn_id == txn_id && version.commit_ts == INVALID_TS;
-        }), versions.end());
-        if (versions.empty()) {
-            it = versions_.erase(it);
-        } else {
-            ++it;
+        // 找到最新的、所有活跃事务都能看到的已提交版本
+        int keep_from = -1;
+        for (int i = static_cast<int>(versions.size()) - 1; i >= 0; --i) {
+            if (versions[i].commit_ts != INVALID_TS && versions[i].commit_ts <= watermark) {
+                keep_from = i;
+                break;
+            }
+        }
+        if (keep_from < 0) {
+            continue;
+        }
+        if (keep_from == static_cast<int>(versions.size()) - 1) {
+            // 没有更新的版本，堆中数据即最新已提交数据，可整体删除版本链
+            versions_.erase(it);
+        } else if (keep_from > 0) {
+            versions.erase(versions.begin(), versions.begin() + keep_from);
         }
     }
-    txn_version_keys_.erase(txn_id);
-    for (auto &[id, txn] : txn_map) {
-        txn->rw_in().erase(txn_id);
-        txn->rw_out().erase(txn_id);
+}
+
+void TransactionManager::release_transaction(txn_id_t txn_id) {
+    if (txn_id == INVALID_TXN_ID) {
+        return;
     }
+    Transaction *txn = nullptr;
+    {
+        std::unique_lock<std::mutex> lock(latch_);
+        auto it = txn_map.find(txn_id);
+        if (it == txn_map.end()) {
+            return;
+        }
+        txn = it->second;
+        if (txn != nullptr && txn->get_state() != TransactionState::COMMITTED &&
+            txn->get_state() != TransactionState::ABORTED) {
+            // 仍在运行的事务不能释放
+            return;
+        }
+        txn_map.erase(it);
+    }
+    delete txn;
 }

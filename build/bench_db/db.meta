@@ -1,0 +1,20 @@
+bench_db
+2
+dist
+3
+dist d_id 0 4 0 1
+dist next_o_id 0 4 4 0
+dist ytd 1 4 8 0
+1
+dist 4 1
+dist d_id 0 4 0 0
+
+ord
+3
+ord o_id 0 4 0 1
+ord d_id 0 4 4 0
+ord amount 1 4 8 0
+1
+ord 4 1
+ord o_id 0 4 0 0
+

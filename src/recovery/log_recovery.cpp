@@ -121,6 +121,12 @@ void RecoveryManager::analyze() {
             case LogType::begin:
                 undo_list_.insert(log_record->log_tid_);
                 break;
+            // BEGIN 日志已延迟/省略，遇到 DML 日志即视为该事务活跃
+            case LogType::INSERT:
+            case LogType::DELETE:
+            case LogType::UPDATE:
+                undo_list_.insert(log_record->log_tid_);
+                break;
             case LogType::commit:
                 undo_list_.erase(log_record->log_tid_);
                 redo_list_.insert(log_record->log_tid_);
