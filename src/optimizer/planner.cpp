@@ -387,7 +387,7 @@ std::shared_ptr<Plan> Planner::generate_select_plan(std::shared_ptr<Query> query
     } else {
         plannerRoot = generate_sort_plan(query, std::move(plannerRoot));
         plannerRoot = std::make_shared<ProjectionPlan>(T_Projection, std::move(plannerRoot),
-                                                            std::move(sel_cols));
+                                                            std::move(sel_cols), query->output_names);
     }
 
     return plannerRoot;

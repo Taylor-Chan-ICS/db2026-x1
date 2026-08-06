@@ -452,6 +452,10 @@ setClause:
     {
         $$ = std::make_shared<SetClause>($1, $3);
     }
+    |   colName '=' col
+    {
+        $$ = std::make_shared<SetClause>($1, $3);
+    }
     |   colName '=' col '+' value
     {
         $$ = std::make_shared<SetClause>($1, $3, '+', $5);

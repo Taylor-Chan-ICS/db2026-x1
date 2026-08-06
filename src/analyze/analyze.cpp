@@ -39,6 +39,7 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
                 item.col = tab_col;
                 item.output_name = col.name;
                 query->select_exprs.push_back(item);
+                query->output_names.push_back(item.output_name);
             }
         } else {
             for (auto &item : x->select_items) {
@@ -47,6 +48,7 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
                 query->select_exprs.push_back(expr_info);
                 query->cols.push_back(expr_info.is_agg ? TabCol{.tab_name = "", .col_name = expr_info.output_name}
                                                        : expr_info.col);
+                query->output_names.push_back(expr_info.output_name);
             }
         }
 
@@ -101,7 +103,6 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
             SetClause set_clause;
             set_clause.lhs = {.tab_name = x->tab_name, .col_name = sv_set_clause->col_name};
             auto col = tab.get_col(set_clause.lhs.col_name);
-            set_clause.rhs = convert_sv_value(sv_set_clause->val);
             if (sv_set_clause->rhs_col != nullptr) {
                 set_clause.is_rhs_col = true;
                 set_clause.rhs_col = {.tab_name = sv_set_clause->rhs_col->tab_name,
@@ -115,13 +116,18 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
                 }
                 set_clause.op = sv_set_clause->op;
             }
-            if (col->type == TYPE_FLOAT && set_clause.rhs.type == TYPE_INT) {
-                set_clause.rhs.set_float(static_cast<float>(set_clause.rhs.int_val));
+            if (sv_set_clause->val != nullptr) {
+                set_clause.rhs = convert_sv_value(sv_set_clause->val);
+                if (col->type == TYPE_FLOAT && set_clause.rhs.type == TYPE_INT) {
+                    set_clause.rhs.set_float(static_cast<float>(set_clause.rhs.int_val));
+                }
+                if (set_clause.rhs.type != col->type) {
+                    throw IncompatibleTypeError(coltype2str(col->type), coltype2str(set_clause.rhs.type));
+                }
+                set_clause.rhs.init_raw(col->len);
+            } else if (!set_clause.is_rhs_col) {
+                throw RMDBError("UPDATE assignment requires value or column");
             }
-            if (set_clause.rhs.type != col->type) {
-                throw IncompatibleTypeError(coltype2str(col->type), coltype2str(set_clause.rhs.type));
-            }
-            set_clause.rhs.init_raw(col->len);
             query->set_clauses.push_back(set_clause);
         }
         get_clause(x->conds, query->conds);
@@ -499,6 +505,7 @@ void Analyze::analyze_union_select(const std::shared_ptr<ast::SelectStmt> &selec
     }
     for (auto &out_col : query->union_output_cols) {
         query->cols.push_back({.tab_name = query->union_alias, .col_name = out_col.name});
+        query->output_names.push_back(out_col.name);
     }
 
     if (!select->conds.empty() || !select->group_by_cols.empty() || !select->having_conds.empty()) {

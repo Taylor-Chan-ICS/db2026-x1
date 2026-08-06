@@ -570,7 +570,7 @@ union yyalloc
 /* YYNNTS -- Number of nonterminals.  */
 #define YYNNTS  44
 /* YYNRULES -- Number of rules.  */
-#define YYNRULES  122
+#define YYNRULES  123
 /* YYNSTATES -- Number of states.  */
 #define YYNSTATES  248
 
@@ -636,11 +636,11 @@ static const yytype_int16 yyrline[] =
      300,   308,   312,   316,   320,   327,   334,   335,   342,   346,
      354,   358,   365,   369,   373,   377,   381,   385,   392,   396,
      400,   404,   408,   412,   416,   420,   424,   428,   432,   439,
-     443,   451,   455,   459,   468,   477,   484,   488,   496,   500,
-     504,   511,   515,   519,   523,   527,   532,   538,   546,   550,
-     554,   561,   565,   569,   573,   581,   588,   589,   590,   594,
-     598,   602,   606,   614,   618,   622,   626,   634,   638,   642,
-     643,   646,   648
+     443,   451,   455,   459,   463,   472,   481,   488,   492,   500,
+     504,   508,   515,   519,   523,   527,   531,   536,   542,   550,
+     554,   558,   565,   569,   573,   577,   585,   592,   593,   594,
+     598,   602,   606,   610,   618,   622,   626,   630,   638,   642,
+     646,   647,   650,   652
 };
 #endif
 
@@ -690,7 +690,7 @@ yysymbol_name (yysymbol_kind_t yysymbol)
 #define yypact_value_is_default(Yyn) \
   ((Yyn) == YYPACT_NINF)
 
-#define YYTABLE_NINF (-122)
+#define YYTABLE_NINF (-123)
 
 #define yytable_value_is_error(Yyn) \
   0
@@ -734,28 +734,28 @@ static const yytype_int8 yydefact[] =
        0,     0,     0,     0,     0,     0,     0,     0,     0,     0,
        0,     0,     5,     4,    12,    13,    14,    15,     6,     0,
        0,    10,     7,    11,     8,     9,    32,    33,    16,     0,
-       0,    26,     0,     0,     0,   121,    24,     0,     0,     0,
-       0,     0,   119,   120,     0,     0,     0,     0,     0,     0,
-       0,   122,    91,    92,    93,     0,    86,    88,     0,    61,
+       0,    26,     0,     0,     0,   122,    24,     0,     0,     0,
+       0,     0,   120,   121,     0,     0,     0,     0,     0,     0,
+       0,   123,    92,    93,    94,     0,    87,    89,     0,    61,
        0,     1,     2,     0,     0,     0,    23,     0,     0,    56,
        0,     0,     3,     0,     0,     0,     0,     0,     0,     0,
-       0,     0,     0,   122,    90,     0,     0,    36,    17,     0,
+       0,     0,     0,   123,    91,     0,     0,    36,    17,     0,
        0,     0,     0,     0,    30,    29,    56,    79,     0,     0,
       18,     0,     0,     0,     0,     0,     0,     0,     0,    56,
-      94,    98,    87,    89,    60,     0,     0,    41,     0,     0,
+      95,    99,    88,    90,    60,     0,     0,    41,     0,     0,
       43,     0,     0,    53,    51,    52,    54,    68,    58,    57,
       69,     0,    70,     0,    31,     0,     0,    21,     0,     0,
       78,    71,    74,    75,    76,    77,     0,     0,    38,     0,
-       0,   110,     0,    99,     0,    22,     0,    46,     0,    48,
+       0,   111,     0,   100,     0,    22,     0,    46,     0,    48,
       45,    25,     0,    27,     0,    49,     0,    66,    65,    67,
-      62,    63,    64,     0,    80,    81,     0,    20,     0,    72,
-       0,     0,     0,    97,    95,     0,   114,   100,    42,     0,
-      44,    28,     0,    59,    55,    83,    84,     0,     0,     0,
-      39,     0,    56,    40,     0,     0,     0,   102,     0,    50,
-      82,    85,    73,    56,   110,    96,   111,   109,   115,   113,
-       0,   118,    47,   110,   114,     0,     0,     0,     0,    37,
-     114,   102,   112,   116,   108,   101,   103,   117,   102,   118,
-     107,   106,   105,     0,   118,    35,   104,    34
+      62,    63,    64,     0,    80,    81,    82,    20,     0,    72,
+       0,     0,     0,    98,    96,     0,   115,   101,    42,     0,
+      44,    28,     0,    59,    55,    84,    85,     0,     0,     0,
+      39,     0,    56,    40,     0,     0,     0,   103,     0,    50,
+      83,    86,    73,    56,   111,    97,   112,   110,   116,   114,
+       0,   119,    47,   111,   115,     0,     0,     0,     0,    37,
+     115,   103,   113,   117,   109,   102,   104,   118,   103,   119,
+     108,   107,   106,     0,   119,    35,   105,    34
 };
 
 /* YYPGOTO[NTERM-NUM].  */
@@ -799,7 +799,7 @@ static const yytype_int16 yytable[] =
       71,     3,     4,     5,   191,   192,     6,   183,   184,   195,
      196,   157,   158,   159,   167,   168,   169,    72,    73,   111,
      111,   197,   198,     7,   111,   170,     8,     9,    10,    74,
-     171,   172,    75,    76,  -121,    77,    11,    86,    12,    13,
+     171,   172,    75,    76,  -122,    77,    11,    86,    12,    13,
       14,    15,    16,    17,    51,   123,    85,   124,   125,   126,
      123,   202,   124,   125,   126,    18,    78,    92,    79,    89,
       93,    90,    91,    83,   -19,   216,    99,   100,    51,   122,
@@ -881,11 +881,11 @@ static const yytype_int8 yyr1[] =
       95,    96,    96,    96,    96,    97,    98,    98,    99,    99,
      100,   100,   101,   101,   101,   101,   101,   101,   102,   102,
      102,   103,   103,   103,   103,   103,   103,   103,   103,   104,
-     104,   105,   105,   105,   105,   105,   106,   106,   107,   107,
-     107,   108,   108,   108,   109,   109,   109,   109,   110,   110,
-     110,   111,   111,   112,   112,   113,   114,   114,   114,   115,
-     115,   116,   116,   117,   117,   118,   118,   119,   119,   120,
-     120,   121,   122
+     104,   105,   105,   105,   105,   105,   105,   106,   106,   107,
+     107,   107,   108,   108,   108,   109,   109,   109,   109,   110,
+     110,   110,   111,   111,   112,   112,   113,   114,   114,   114,
+     115,   115,   116,   116,   117,   117,   118,   118,   119,   119,
+     120,   120,   121,   122
 };
 
 /* YYR2[RULE-NUM] -- Number of symbols on the right-hand side of rule RULE-NUM.  */
@@ -899,11 +899,11 @@ static const yytype_int8 yyr2[] =
        3,     1,     1,     1,     1,     3,     0,     2,     1,     3,
        3,     1,     1,     1,     1,     1,     1,     1,     1,     1,
        1,     4,     5,     7,     4,     4,     4,     4,     4,     1,
-       3,     3,     5,     4,     4,     5,     1,     3,     1,     3,
-       2,     1,     1,     1,     1,     3,     5,     3,     1,     2,
-       3,     3,     0,     1,     3,     2,     1,     1,     0,     3,
-       0,     1,     3,     2,     0,     1,     3,     2,     0,     1,
-       1,     1,     1
+       3,     3,     3,     5,     4,     4,     5,     1,     3,     1,
+       3,     2,     1,     1,     1,     1,     3,     5,     3,     1,
+       2,     3,     3,     0,     1,     3,     2,     1,     1,     0,
+       3,     0,     1,     3,     2,     0,     1,     3,     2,     0,
+       1,     1,     1,     1
 };
 
 
@@ -2352,16 +2352,24 @@ yyreduce:
 #line 2353 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 82: /* setClause: colName '=' col '+' value  */
+  case 82: /* setClause: colName '=' col  */
 #line 456 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_set_clause) = std::make_shared<SetClause>((yyvsp[-4].sv_str), (yyvsp[-2].sv_col), '+', (yyvsp[0].sv_val));
+        (yyval.sv_set_clause) = std::make_shared<SetClause>((yyvsp[-2].sv_str), (yyvsp[0].sv_col));
     }
 #line 2361 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 83: /* setClause: colName '=' col VALUE_INT  */
+  case 83: /* setClause: colName '=' col '+' value  */
 #line 460 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_set_clause) = std::make_shared<SetClause>((yyvsp[-4].sv_str), (yyvsp[-2].sv_col), '+', (yyvsp[0].sv_val));
+    }
+#line 2369 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 84: /* setClause: colName '=' col VALUE_INT  */
+#line 464 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         auto delta = std::make_shared<IntLit>((yyvsp[0].sv_int));
         char op = delta->val < 0 ? '-' : '+';
@@ -2370,11 +2378,11 @@ yyreduce:
         }
         (yyval.sv_set_clause) = std::make_shared<SetClause>((yyvsp[-3].sv_str), (yyvsp[-1].sv_col), op, delta);
     }
-#line 2374 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+#line 2382 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 84: /* setClause: colName '=' col VALUE_FLOAT  */
-#line 469 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+  case 85: /* setClause: colName '=' col VALUE_FLOAT  */
+#line 473 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         auto delta = std::make_shared<FloatLit>((yyvsp[0].sv_float), (yyvsp[0].sv_str));
         char op = delta->val < 0 ? '-' : '+';
@@ -2383,281 +2391,281 @@ yyreduce:
         }
         (yyval.sv_set_clause) = std::make_shared<SetClause>((yyvsp[-3].sv_str), (yyvsp[-1].sv_col), op, delta);
     }
-#line 2387 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 85: /* setClause: colName '=' col '-' value  */
-#line 478 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_set_clause) = std::make_shared<SetClause>((yyvsp[-4].sv_str), (yyvsp[-2].sv_col), '-', (yyvsp[0].sv_val));
-    }
 #line 2395 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 86: /* select_list: select_item  */
-#line 485 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+  case 86: /* setClause: colName '=' col '-' value  */
+#line 482 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_select_items) = std::vector<std::shared_ptr<SelectItem>>{(yyvsp[0].sv_select_item)};
+        (yyval.sv_set_clause) = std::make_shared<SetClause>((yyvsp[-4].sv_str), (yyvsp[-2].sv_col), '-', (yyvsp[0].sv_val));
     }
 #line 2403 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 87: /* select_list: select_list ',' select_item  */
+  case 87: /* select_list: select_item  */
 #line 489 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_select_items) = std::vector<std::shared_ptr<SelectItem>>{(yyvsp[0].sv_select_item)};
+    }
+#line 2411 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 88: /* select_list: select_list ',' select_item  */
+#line 493 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         (yyval.sv_select_items) = (yyvsp[-2].sv_select_items);
         (yyval.sv_select_items).push_back((yyvsp[0].sv_select_item));
     }
-#line 2412 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 88: /* select_item: select_expr  */
-#line 497 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_select_item) = std::make_shared<SelectItem>((yyvsp[0].sv_expr), "");
-    }
 #line 2420 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 89: /* select_item: select_expr AS colName  */
+  case 89: /* select_item: select_expr  */
 #line 501 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_select_item) = std::make_shared<SelectItem>((yyvsp[-2].sv_expr), (yyvsp[0].sv_str));
+        (yyval.sv_select_item) = std::make_shared<SelectItem>((yyvsp[0].sv_expr), "");
     }
 #line 2428 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 90: /* select_item: select_expr colName  */
+  case 90: /* select_item: select_expr AS colName  */
 #line 505 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_select_item) = std::make_shared<SelectItem>((yyvsp[-1].sv_expr), (yyvsp[0].sv_str));
+        (yyval.sv_select_item) = std::make_shared<SelectItem>((yyvsp[-2].sv_expr), (yyvsp[0].sv_str));
     }
 #line 2436 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 91: /* select_expr: '*'  */
-#line 512 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+  case 91: /* select_item: select_expr colName  */
+#line 509 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_expr) = nullptr;
+        (yyval.sv_select_item) = std::make_shared<SelectItem>((yyvsp[-1].sv_expr), (yyvsp[0].sv_str));
     }
 #line 2444 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 92: /* select_expr: col  */
+  case 92: /* select_expr: '*'  */
 #line 516 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_expr) = std::static_pointer_cast<Expr>((yyvsp[0].sv_col));
+        (yyval.sv_expr) = nullptr;
     }
 #line 2452 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 94: /* tableList: tableRef  */
-#line 524 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+  case 93: /* select_expr: col  */
+#line 520 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_table_list).tabs = std::vector<TableRef>{(yyvsp[0].sv_table_ref)};
+        (yyval.sv_expr) = std::static_pointer_cast<Expr>((yyvsp[0].sv_col));
     }
 #line 2460 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 95: /* tableList: tableList ',' tableRef  */
+  case 95: /* tableList: tableRef  */
 #line 528 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_table_list).tabs = std::vector<TableRef>{(yyvsp[0].sv_table_ref)};
+    }
+#line 2468 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 96: /* tableList: tableList ',' tableRef  */
+#line 532 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         (yyval.sv_table_list) = (yyvsp[-2].sv_table_list);
         (yyval.sv_table_list).tabs.push_back((yyvsp[0].sv_table_ref));
     }
-#line 2469 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+#line 2477 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 96: /* tableList: tableList JOIN tableRef ON whereClause  */
-#line 533 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+  case 97: /* tableList: tableList JOIN tableRef ON whereClause  */
+#line 537 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         (yyval.sv_table_list) = (yyvsp[-4].sv_table_list);
         (yyval.sv_table_list).tabs.push_back((yyvsp[-2].sv_table_ref));
         (yyval.sv_table_list).join_conds.insert((yyval.sv_table_list).join_conds.end(), (yyvsp[0].sv_conds).begin(), (yyvsp[0].sv_conds).end());
     }
-#line 2479 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+#line 2487 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 97: /* tableList: tableList JOIN tableRef  */
-#line 539 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+  case 98: /* tableList: tableList JOIN tableRef  */
+#line 543 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         (yyval.sv_table_list) = (yyvsp[-2].sv_table_list);
         (yyval.sv_table_list).tabs.push_back((yyvsp[0].sv_table_ref));
     }
-#line 2488 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 98: /* tableRef: tbName  */
-#line 547 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_table_ref) = {.tab_name = (yyvsp[0].sv_str), .alias = ""};
-    }
 #line 2496 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 99: /* tableRef: tbName IDENTIFIER  */
+  case 99: /* tableRef: tbName  */
 #line 551 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_table_ref) = {.tab_name = (yyvsp[-1].sv_str), .alias = (yyvsp[0].sv_str)};
+        (yyval.sv_table_ref) = {.tab_name = (yyvsp[0].sv_str), .alias = ""};
     }
 #line 2504 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 100: /* tableRef: tbName AS IDENTIFIER  */
+  case 100: /* tableRef: tbName IDENTIFIER  */
 #line 555 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_table_ref) = {.tab_name = (yyvsp[-2].sv_str), .alias = (yyvsp[0].sv_str)};
+        (yyval.sv_table_ref) = {.tab_name = (yyvsp[-1].sv_str), .alias = (yyvsp[0].sv_str)};
     }
 #line 2512 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 101: /* opt_order_clause: ORDER BY order_clauses  */
-#line 562 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+  case 101: /* tableRef: tbName AS IDENTIFIER  */
+#line 559 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
-        (yyval.sv_orderbys) = (yyvsp[0].sv_orderbys);
+        (yyval.sv_table_ref) = {.tab_name = (yyvsp[-2].sv_str), .alias = (yyvsp[0].sv_str)};
     }
 #line 2520 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 102: /* opt_order_clause: %empty  */
-#line 565 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-                      { (yyval.sv_orderbys) = {}; }
-#line 2526 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+  case 102: /* opt_order_clause: ORDER BY order_clauses  */
+#line 566 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_orderbys) = (yyvsp[0].sv_orderbys);
+    }
+#line 2528 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 103: /* order_clauses: order_clause  */
-#line 570 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_orderbys) = std::vector<std::shared_ptr<OrderBy>>{(yyvsp[0].sv_orderby)};
-    }
+  case 103: /* opt_order_clause: %empty  */
+#line 569 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+                      { (yyval.sv_orderbys) = {}; }
 #line 2534 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 104: /* order_clauses: order_clauses ',' order_clause  */
+  case 104: /* order_clauses: order_clause  */
 #line 574 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_orderbys) = std::vector<std::shared_ptr<OrderBy>>{(yyvsp[0].sv_orderby)};
+    }
+#line 2542 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 105: /* order_clauses: order_clauses ',' order_clause  */
+#line 578 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         (yyval.sv_orderbys) = (yyvsp[-2].sv_orderbys);
         (yyval.sv_orderbys).push_back((yyvsp[0].sv_orderby));
     }
-#line 2543 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 105: /* order_clause: col opt_asc_desc  */
-#line 582 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    { 
-        (yyval.sv_orderby) = std::make_shared<OrderBy>((yyvsp[-1].sv_col), (yyvsp[0].sv_orderby_dir));
-    }
 #line 2551 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 106: /* opt_asc_desc: ASC  */
-#line 588 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-                 { (yyval.sv_orderby_dir) = OrderBy_ASC;     }
-#line 2557 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 107: /* opt_asc_desc: DESC  */
-#line 589 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-                 { (yyval.sv_orderby_dir) = OrderBy_DESC;    }
-#line 2563 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 108: /* opt_asc_desc: %empty  */
-#line 590 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-            { (yyval.sv_orderby_dir) = OrderBy_DEFAULT; }
-#line 2569 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 109: /* opt_group_clause: GROUP BY group_clause  */
-#line 595 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_cols) = (yyvsp[0].sv_cols);
+  case 106: /* order_clause: col opt_asc_desc  */
+#line 586 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    { 
+        (yyval.sv_orderby) = std::make_shared<OrderBy>((yyvsp[-1].sv_col), (yyvsp[0].sv_orderby_dir));
     }
+#line 2559 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 107: /* opt_asc_desc: ASC  */
+#line 592 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+                 { (yyval.sv_orderby_dir) = OrderBy_ASC;     }
+#line 2565 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 108: /* opt_asc_desc: DESC  */
+#line 593 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+                 { (yyval.sv_orderby_dir) = OrderBy_DESC;    }
+#line 2571 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 109: /* opt_asc_desc: %empty  */
+#line 594 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+            { (yyval.sv_orderby_dir) = OrderBy_DEFAULT; }
 #line 2577 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 110: /* opt_group_clause: %empty  */
-#line 598 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-                      { (yyval.sv_cols) = {}; }
-#line 2583 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+  case 110: /* opt_group_clause: GROUP BY group_clause  */
+#line 599 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_cols) = (yyvsp[0].sv_cols);
+    }
+#line 2585 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 111: /* group_clause: col  */
-#line 603 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_cols) = std::vector<std::shared_ptr<Col>>{(yyvsp[0].sv_col)};
-    }
+  case 111: /* opt_group_clause: %empty  */
+#line 602 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+                      { (yyval.sv_cols) = {}; }
 #line 2591 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 112: /* group_clause: group_clause ',' col  */
+  case 112: /* group_clause: col  */
 #line 607 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_cols) = std::vector<std::shared_ptr<Col>>{(yyvsp[0].sv_col)};
+    }
+#line 2599 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 113: /* group_clause: group_clause ',' col  */
+#line 611 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         (yyval.sv_cols) = (yyvsp[-2].sv_cols);
         (yyval.sv_cols).push_back((yyvsp[0].sv_col));
     }
-#line 2600 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 113: /* opt_having_clause: HAVING having_clause  */
-#line 615 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_conds) = (yyvsp[0].sv_conds);
-    }
 #line 2608 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 114: /* opt_having_clause: %empty  */
-#line 618 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-                      { (yyval.sv_conds) = {}; }
-#line 2614 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+  case 114: /* opt_having_clause: HAVING having_clause  */
+#line 619 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_conds) = (yyvsp[0].sv_conds);
+    }
+#line 2616 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 115: /* having_clause: condition  */
-#line 623 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_conds) = std::vector<std::shared_ptr<BinaryExpr>>{(yyvsp[0].sv_cond)};
-    }
+  case 115: /* opt_having_clause: %empty  */
+#line 622 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+                      { (yyval.sv_conds) = {}; }
 #line 2622 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 116: /* having_clause: having_clause AND condition  */
+  case 116: /* having_clause: condition  */
 #line 627 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_conds) = std::vector<std::shared_ptr<BinaryExpr>>{(yyvsp[0].sv_cond)};
+    }
+#line 2630 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 117: /* having_clause: having_clause AND condition  */
+#line 631 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
     {
         (yyval.sv_conds) = (yyvsp[-2].sv_conds);
         (yyval.sv_conds).push_back((yyvsp[0].sv_cond));
     }
-#line 2631 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
-    break;
-
-  case 117: /* opt_limit_clause: LIMIT VALUE_INT  */
-#line 635 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-    {
-        (yyval.sv_int) = (yyvsp[0].sv_int);
-    }
 #line 2639 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 118: /* opt_limit_clause: %empty  */
-#line 638 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
-                      { (yyval.sv_int) = -1; }
-#line 2645 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+  case 118: /* opt_limit_clause: LIMIT VALUE_INT  */
+#line 639 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+    {
+        (yyval.sv_int) = (yyvsp[0].sv_int);
+    }
+#line 2647 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 119: /* set_knob_type: ENABLE_NESTLOOP  */
+  case 119: /* opt_limit_clause: %empty  */
 #line 642 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+                      { (yyval.sv_int) = -1; }
+#line 2653 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+    break;
+
+  case 120: /* set_knob_type: ENABLE_NESTLOOP  */
+#line 646 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
                     { (yyval.sv_setKnobType) = EnableNestLoop; }
-#line 2651 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+#line 2659 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
-  case 120: /* set_knob_type: ENABLE_SORTMERGE  */
-#line 643 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+  case 121: /* set_knob_type: ENABLE_SORTMERGE  */
+#line 647 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
                          { (yyval.sv_setKnobType) = EnableSortMerge; }
-#line 2657 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+#line 2665 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
     break;
 
 
-#line 2661 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
+#line 2669 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.tab.cpp"
 
       default: break;
     }
@@ -2886,5 +2894,5 @@ yyreturnlab:
   return yyresult;
 }
 
-#line 649 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
+#line 653 "/mnt/d/大二下/数据库比赛/性能-db2026-x1/src/parser/yacc.y"
 

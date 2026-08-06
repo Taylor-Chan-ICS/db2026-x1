@@ -30,6 +30,7 @@ class Query{
     // 投影列
     std::vector<TabCol> cols;
     std::vector<SelectExprInfo> select_exprs;
+    std::vector<std::string> output_names;
     std::vector<TabCol> group_cols;
     std::vector<AggregateExprInfo> aggregates;
     std::vector<AggregateCondition> having_conds;

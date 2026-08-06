@@ -58,6 +58,10 @@ class UpdateExecutor : public AbstractExecutor {
                 auto rhs_col = tab_.get_col(set_clause.rhs_col.col_name);
                 char *dst = new_rec->data + col->offset;
                 char *src = rec->data + rhs_col->offset;
+                if (set_clause.op == 0) {
+                    memcpy(dst, src, col->len);
+                    continue;
+                }
                 if (col->type == TYPE_INT) {
                     int lhs = *reinterpret_cast<int *>(src);
                     int rhs = set_clause.rhs.type == TYPE_INT ? set_clause.rhs.int_val
