@@ -487,9 +487,13 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
         writer_txn->get_state() == TransactionState::ABORTED) {
         return false;
     }
+    bool closes_dangerous_structure = writer_txn->rw_out().count(reader) > 0 ||
+                                      reader_txn->rw_in().count(writer) > 0 ||
+                                      !writer_txn->rw_out().empty() ||
+                                      !reader_txn->rw_in().empty();
     writer_txn->rw_in().insert(reader);
     reader_txn->rw_out().insert(writer);
-    return writer_txn->rw_out().count(reader) > 0 || reader_txn->rw_in().count(writer) > 0;
+    return closes_dangerous_structure;
 }
 
 void TransactionManager::remove_txn_metadata(Transaction *txn) {
