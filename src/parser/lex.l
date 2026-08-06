@@ -82,6 +82,7 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 "FROM" { return FROM; }
 "AS" { return AS; }
 "COUNT" { return COUNT; }
+"DISTINCT" { return DISTINCT; }
 "MAX" { return MAX; }
 "MIN" { return MIN; }
 "SUM" { return SUM; }
