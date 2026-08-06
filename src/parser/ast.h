@@ -198,9 +198,10 @@ struct AggExpr : public Expr {
     AggType type;
     std::shared_ptr<Col> col;
     bool is_star;
+    bool is_distinct;
 
-    AggExpr(AggType type_, std::shared_ptr<Col> col_, bool is_star_) :
-            type(type_), col(std::move(col_)), is_star(is_star_) {}
+    AggExpr(AggType type_, std::shared_ptr<Col> col_, bool is_star_, bool is_distinct_ = false) :
+            type(type_), col(std::move(col_)), is_star(is_star_), is_distinct(is_distinct_) {}
 };
 
 struct SelectItem : public TreeNode {

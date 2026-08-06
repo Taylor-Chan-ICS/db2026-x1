@@ -35,8 +35,8 @@
    especially those whose name start with YY_ or yy_.  They are
    private implementation details that can be changed or removed.  */
 
-#ifndef YY_YY_ROOT_DB2026_SRC_PARSER_YACC_TAB_H_INCLUDED
-# define YY_YY_ROOT_DB2026_SRC_PARSER_YACC_TAB_H_INCLUDED
+#ifndef YY_YY_MNT_D_DB2026_X1_SRC_PARSER_YACC_TAB_H_INCLUDED
+# define YY_YY_MNT_D_DB2026_X1_SRC_PARSER_YACC_TAB_H_INCLUDED
 /* Debug traces.  */
 #ifndef YYDEBUG
 # define YYDEBUG 0
@@ -67,57 +67,58 @@ extern int yydebug;
     FROM = 268,                    /* FROM  */
     AS = 269,                      /* AS  */
     COUNT = 270,                   /* COUNT  */
-    MAX = 271,                     /* MAX  */
-    MIN = 272,                     /* MIN  */
-    SUM = 273,                     /* SUM  */
-    AVG = 274,                     /* AVG  */
-    GROUP = 275,                   /* GROUP  */
-    HAVING = 276,                  /* HAVING  */
-    LIMIT = 277,                   /* LIMIT  */
-    UNION = 278,                   /* UNION  */
-    ASC = 279,                     /* ASC  */
-    ORDER = 280,                   /* ORDER  */
-    BY = 281,                      /* BY  */
-    STATIC_CHECKPOINT = 282,       /* STATIC_CHECKPOINT  */
-    LOAD = 283,                    /* LOAD  */
-    OUTPUT_FILE = 284,             /* OUTPUT_FILE  */
-    WHERE = 285,                   /* WHERE  */
-    UPDATE = 286,                  /* UPDATE  */
-    SET = 287,                     /* SET  */
-    SELECT = 288,                  /* SELECT  */
-    INT = 289,                     /* INT  */
-    CHAR = 290,                    /* CHAR  */
-    FLOAT = 291,                   /* FLOAT  */
-    INDEX = 292,                   /* INDEX  */
-    AND = 293,                     /* AND  */
-    JOIN = 294,                    /* JOIN  */
-    ON = 295,                      /* ON  */
-    EXPLAIN = 296,                 /* EXPLAIN  */
-    ANALYZE = 297,                 /* ANALYZE  */
-    EXIT = 298,                    /* EXIT  */
-    HELP = 299,                    /* HELP  */
-    TXN_BEGIN = 300,               /* TXN_BEGIN  */
-    TXN_COMMIT = 301,              /* TXN_COMMIT  */
-    TXN_ABORT = 302,               /* TXN_ABORT  */
-    TXN_ROLLBACK = 303,            /* TXN_ROLLBACK  */
-    ORDER_BY = 304,                /* ORDER_BY  */
-    ENABLE_NESTLOOP = 305,         /* ENABLE_NESTLOOP  */
-    ENABLE_SORTMERGE = 306,        /* ENABLE_SORTMERGE  */
-    TRANSACTION = 307,             /* TRANSACTION  */
-    ISOLATION = 308,               /* ISOLATION  */
-    LEVEL = 309,                   /* LEVEL  */
-    SNAPSHOT = 310,                /* SNAPSHOT  */
-    SERIALIZABLE = 311,            /* SERIALIZABLE  */
-    LEQ = 312,                     /* LEQ  */
-    NEQ = 313,                     /* NEQ  */
-    GEQ = 314,                     /* GEQ  */
-    T_EOF = 315,                   /* T_EOF  */
-    IDENTIFIER = 316,              /* IDENTIFIER  */
-    VALUE_STRING = 317,            /* VALUE_STRING  */
-    PATH = 318,                    /* PATH  */
-    VALUE_INT = 319,               /* VALUE_INT  */
-    VALUE_FLOAT = 320,             /* VALUE_FLOAT  */
-    VALUE_BOOL = 321               /* VALUE_BOOL  */
+    DISTINCT = 271,                /* DISTINCT  */
+    MAX = 272,                     /* MAX  */
+    MIN = 273,                     /* MIN  */
+    SUM = 274,                     /* SUM  */
+    AVG = 275,                     /* AVG  */
+    GROUP = 276,                   /* GROUP  */
+    HAVING = 277,                  /* HAVING  */
+    LIMIT = 278,                   /* LIMIT  */
+    UNION = 279,                   /* UNION  */
+    ASC = 280,                     /* ASC  */
+    ORDER = 281,                   /* ORDER  */
+    BY = 282,                      /* BY  */
+    STATIC_CHECKPOINT = 283,       /* STATIC_CHECKPOINT  */
+    LOAD = 284,                    /* LOAD  */
+    OUTPUT_FILE = 285,             /* OUTPUT_FILE  */
+    WHERE = 286,                   /* WHERE  */
+    UPDATE = 287,                  /* UPDATE  */
+    SET = 288,                     /* SET  */
+    SELECT = 289,                  /* SELECT  */
+    INT = 290,                     /* INT  */
+    CHAR = 291,                    /* CHAR  */
+    FLOAT = 292,                   /* FLOAT  */
+    INDEX = 293,                   /* INDEX  */
+    AND = 294,                     /* AND  */
+    JOIN = 295,                    /* JOIN  */
+    ON = 296,                      /* ON  */
+    EXPLAIN = 297,                 /* EXPLAIN  */
+    ANALYZE = 298,                 /* ANALYZE  */
+    EXIT = 299,                    /* EXIT  */
+    HELP = 300,                    /* HELP  */
+    TXN_BEGIN = 301,               /* TXN_BEGIN  */
+    TXN_COMMIT = 302,              /* TXN_COMMIT  */
+    TXN_ABORT = 303,               /* TXN_ABORT  */
+    TXN_ROLLBACK = 304,            /* TXN_ROLLBACK  */
+    ORDER_BY = 305,                /* ORDER_BY  */
+    ENABLE_NESTLOOP = 306,         /* ENABLE_NESTLOOP  */
+    ENABLE_SORTMERGE = 307,        /* ENABLE_SORTMERGE  */
+    TRANSACTION = 308,             /* TRANSACTION  */
+    ISOLATION = 309,               /* ISOLATION  */
+    LEVEL = 310,                   /* LEVEL  */
+    SNAPSHOT = 311,                /* SNAPSHOT  */
+    SERIALIZABLE = 312,            /* SERIALIZABLE  */
+    LEQ = 313,                     /* LEQ  */
+    NEQ = 314,                     /* NEQ  */
+    GEQ = 315,                     /* GEQ  */
+    T_EOF = 316,                   /* T_EOF  */
+    IDENTIFIER = 317,              /* IDENTIFIER  */
+    VALUE_STRING = 318,            /* VALUE_STRING  */
+    PATH = 319,                    /* PATH  */
+    VALUE_INT = 320,               /* VALUE_INT  */
+    VALUE_FLOAT = 321,             /* VALUE_FLOAT  */
+    VALUE_BOOL = 322               /* VALUE_BOOL  */
   };
   typedef enum yytokentype yytoken_kind_t;
 #endif
@@ -144,4 +145,4 @@ struct YYLTYPE
 int yyparse (void);
 
 
-#endif /* !YY_YY_ROOT_DB2026_SRC_PARSER_YACC_TAB_H_INCLUDED  */
+#endif /* !YY_YY_MNT_D_DB2026_X1_SRC_PARSER_YACC_TAB_H_INCLUDED  */

@@ -40,6 +40,7 @@ struct AggregateExprInfo {
     AggregateType type;
     TabCol col;
     bool is_star = false;
+    bool is_distinct = false;
     std::string alias;
 };
 

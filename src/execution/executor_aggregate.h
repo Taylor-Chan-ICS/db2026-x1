@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <sstream>
+#include <unordered_set>
 #include <vector>
 
 #include "execution_defs.h"
@@ -19,6 +20,7 @@ class AggregateExecutor : public AbstractExecutor {
         double sum = 0;
         double value = 0;
         std::string str_value;
+        std::unordered_set<std::string> distinct_keys;
     };
 
     struct GroupState {
@@ -39,6 +41,7 @@ class AggregateExecutor : public AbstractExecutor {
 
     static bool same_agg(const AggregateExprInfo &lhs, const AggregateExprInfo &rhs) {
         return lhs.type == rhs.type && lhs.is_star == rhs.is_star &&
+               lhs.is_distinct == rhs.is_distinct &&
                lhs.col.tab_name == rhs.col.tab_name && lhs.col.col_name == rhs.col.col_name;
     }
 
@@ -67,9 +70,7 @@ class AggregateExecutor : public AbstractExecutor {
             return "i:" + std::to_string(*reinterpret_cast<const int *>(data));
         }
         if (type == TYPE_FLOAT) {
-            std::ostringstream os;
-            os << "f:" << *reinterpret_cast<const float *>(data);
-            return os.str();
+            return std::string("f:", 2) + std::string(data, sizeof(float));
         }
         return "s:" + std::string(data, strnlen(data, len));
     }
@@ -225,6 +226,13 @@ class AggregateExecutor : public AbstractExecutor {
             for (size_t i = 0; i < aggregates_.size(); ++i) {
                 auto &agg = aggregates_[i];
                 auto &state = group.aggs[i];
+                if (agg.is_distinct) {
+                    auto meta = prev_col(agg.col);
+                    std::string distinct_key = raw_to_key(rec->data + meta.offset, meta.type, meta.len);
+                    if (!state.distinct_keys.insert(std::move(distinct_key)).second) {
+                        continue;
+                    }
+                }
                 if (agg.type == AGG_COUNT) {
                     state.count++;
                     continue;

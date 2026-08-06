@@ -280,10 +280,13 @@ static AggregateType convert_agg_type(ast::AggType type) {
     throw InternalError("Unexpected aggregate type");
 }
 
-static std::string agg_default_name(AggregateType type, const TabCol &col, bool is_star) {
+static std::string agg_default_name(AggregateType type, const TabCol &col, bool is_star, bool is_distinct) {
     switch (type) {
         case AGG_COUNT:
-            return is_star ? "COUNT(*)" : "COUNT(" + col.col_name + ")";
+            if (is_star) {
+                return "COUNT(*)";
+            }
+            return is_distinct ? "COUNT(DISTINCT " + col.col_name + ")" : "COUNT(" + col.col_name + ")";
         case AGG_MAX:
             return "MAX(" + col.col_name + ")";
         case AGG_MIN:
@@ -321,9 +324,13 @@ AggregateExprInfo Analyze::convert_agg_expr(const std::shared_ptr<ast::AggExpr> 
     AggregateExprInfo result;
     result.type = convert_agg_type(agg->type);
     result.is_star = agg->is_star;
+    result.is_distinct = agg->is_distinct;
     if (result.is_star) {
         if (result.type != AGG_COUNT) {
             throw RMDBError("Only COUNT supports *");
+        }
+        if (result.is_distinct) {
+            throw RMDBError("COUNT(DISTINCT *) is not supported");
         }
     } else {
         result.col = check_column(all_cols, {.tab_name = agg->col->tab_name, .col_name = agg->col->col_name});
@@ -337,7 +344,7 @@ AggregateExprInfo Analyze::convert_agg_expr(const std::shared_ptr<ast::AggExpr> 
             throw RMDBError("Aggregate function requires numeric column");
         }
     }
-    result.alias = alias.empty() ? agg_default_name(result.type, result.col, result.is_star) : alias;
+    result.alias = alias.empty() ? agg_default_name(result.type, result.col, result.is_star, result.is_distinct) : alias;
     return result;
 }
 
