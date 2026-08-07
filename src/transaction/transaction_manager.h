@@ -207,6 +207,11 @@ private:
     std::map<VersionKey, std::vector<VersionRecord>> versions_;
     std::map<txn_id_t, std::vector<VersionKey>> txn_version_keys_;
     std::vector<PredicateRead> predicate_reads_;
+    std::map<txn_id_t, std::set<txn_id_t>> ssi_rw_in_;
+    std::map<txn_id_t, std::set<txn_id_t>> ssi_rw_out_;
+    std::map<txn_id_t, timestamp_t> ssi_start_ts_;
+    std::map<txn_id_t, timestamp_t> ssi_finish_ts_;
+    std::set<txn_id_t> ssi_aborted_;
 
     // 活跃事务的 start_ts 集合（受 mvcc_latch_ 保护），用于计算版本回收水位线
     std::multiset<timestamp_t> active_start_ts_;
@@ -219,6 +224,7 @@ private:
     }
     // 调用方须持有 mvcc_latch_ 独占锁：回收所有快照都不再需要的已提交版本
     void gc_versions_unlocked();
+    void gc_ssi_history_unlocked();
 
     bool add_rw_dependency(txn_id_t reader, txn_id_t writer);
     void remove_txn_metadata(Transaction *txn);};

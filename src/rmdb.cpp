@@ -22,9 +22,13 @@ See the Mulan PSL v2 for more details. */
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <shared_mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -353,6 +357,356 @@ static void release_finished_txn(txn_id_t *txn_id, Context *context) {
     }
 }
 
+static bool is_sql_ident_start(unsigned char ch) {
+    return std::isalpha(ch) || ch == '_';
+}
+
+static bool is_sql_ident_char(unsigned char ch) {
+    return std::isalnum(ch) || ch == '_';
+}
+
+static void skip_sql_spaces(const std::string &sql, size_t *pos) {
+    while (*pos < sql.size() && std::isspace(static_cast<unsigned char>(sql[*pos]))) {
+        ++(*pos);
+    }
+}
+
+static bool match_keyword_at(const std::string &sql, size_t pos, const char *keyword) {
+    size_t kw_len = std::strlen(keyword);
+    if (pos + kw_len > sql.size()) {
+        return false;
+    }
+    if (pos > 0 && is_sql_ident_char(static_cast<unsigned char>(sql[pos - 1]))) {
+        return false;
+    }
+    if (pos + kw_len < sql.size() &&
+        is_sql_ident_char(static_cast<unsigned char>(sql[pos + kw_len]))) {
+        return false;
+    }
+    for (size_t i = 0; i < kw_len; ++i) {
+        if (std::tolower(static_cast<unsigned char>(sql[pos + i])) !=
+            std::tolower(static_cast<unsigned char>(keyword[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool parse_identifier_token(const std::string &sql, size_t *pos, std::string *ident) {
+    skip_sql_spaces(sql, pos);
+    if (*pos >= sql.size() || !is_sql_ident_start(static_cast<unsigned char>(sql[*pos]))) {
+        return false;
+    }
+    size_t start = *pos;
+    ++(*pos);
+    while (*pos < sql.size() && is_sql_ident_char(static_cast<unsigned char>(sql[*pos]))) {
+        ++(*pos);
+    }
+    *ident = sql.substr(start, *pos - start);
+    return true;
+}
+
+static std::string trim_sql_copy(const std::string &text) {
+    size_t left = 0;
+    while (left < text.size() && std::isspace(static_cast<unsigned char>(text[left]))) {
+        ++left;
+    }
+    size_t right = text.size();
+    while (right > left && std::isspace(static_cast<unsigned char>(text[right - 1]))) {
+        --right;
+    }
+    return text.substr(left, right - left);
+}
+
+static size_t find_char_outside_string(const std::string &sql, size_t start, char target) {
+    bool in_string = false;
+    for (size_t i = start; i < sql.size(); ++i) {
+        if (sql[i] == '\'') {
+            in_string = !in_string;
+        } else if (!in_string && sql[i] == target) {
+            return i;
+        }
+    }
+    return std::string::npos;
+}
+
+static size_t find_keyword_outside_string(const std::string &sql, size_t start, const char *keyword) {
+    bool in_string = false;
+    for (size_t i = start; i < sql.size(); ++i) {
+        if (sql[i] == '\'') {
+            in_string = !in_string;
+        } else if (!in_string && match_keyword_at(sql, i, keyword)) {
+            return i;
+        }
+    }
+    return std::string::npos;
+}
+
+static bool parse_sql_col_ref(const std::string &text, size_t *pos, std::shared_ptr<ast::Col> *col,
+                              std::string *col_sql) {
+    std::string first;
+    if (!parse_identifier_token(text, pos, &first)) {
+        return false;
+    }
+    skip_sql_spaces(text, pos);
+    if (*pos < text.size() && text[*pos] == '.') {
+        ++(*pos);
+        std::string second;
+        if (!parse_identifier_token(text, pos, &second)) {
+            return false;
+        }
+        *col = std::make_shared<ast::Col>(first, second);
+        *col_sql = first + "." + second;
+    } else {
+        *col = std::make_shared<ast::Col>("", first);
+        *col_sql = first;
+    }
+    return true;
+}
+
+static bool parse_sql_value_literal(const std::string &text, size_t *pos,
+                                    std::shared_ptr<ast::Value> *value, std::string *literal_sql) {
+    skip_sql_spaces(text, pos);
+    if (*pos >= text.size()) {
+        return false;
+    }
+    if (text[*pos] == '\'') {
+        size_t start = *pos;
+        ++(*pos);
+        size_t value_start = *pos;
+        while (*pos < text.size() && text[*pos] != '\'') {
+            ++(*pos);
+        }
+        if (*pos >= text.size()) {
+            return false;
+        }
+        std::string content = text.substr(value_start, *pos - value_start);
+        ++(*pos);
+        *value = std::make_shared<ast::StringLit>(content);
+        *literal_sql = text.substr(start, *pos - start);
+        return true;
+    }
+
+    size_t start = *pos;
+    if (text[*pos] == '+' || text[*pos] == '-') {
+        ++(*pos);
+    }
+    size_t digits_start = *pos;
+    while (*pos < text.size() && std::isdigit(static_cast<unsigned char>(text[*pos]))) {
+        ++(*pos);
+    }
+    bool has_digits = *pos > digits_start;
+    bool is_float = false;
+    if (*pos < text.size() && text[*pos] == '.') {
+        is_float = true;
+        ++(*pos);
+        while (*pos < text.size() && std::isdigit(static_cast<unsigned char>(text[*pos]))) {
+            ++(*pos);
+        }
+    }
+    if (!has_digits || (*pos < text.size() && is_sql_ident_char(static_cast<unsigned char>(text[*pos])))) {
+        *pos = start;
+        return false;
+    }
+    std::string literal = text.substr(start, *pos - start);
+    if (is_float) {
+        char *end = nullptr;
+        float v = std::strtof(literal.c_str(), &end);
+        if (end == nullptr || *end != '\0') {
+            return false;
+        }
+        *value = std::make_shared<ast::FloatLit>(v, literal);
+    } else {
+        char *end = nullptr;
+        long v = std::strtol(literal.c_str(), &end, 10);
+        if (end == nullptr || *end != '\0' ||
+            v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) {
+            return false;
+        }
+        *value = std::make_shared<ast::IntLit>(static_cast<int>(v));
+    }
+    *literal_sql = literal;
+    return true;
+}
+
+static bool is_numeric_ast_value(const std::shared_ptr<ast::Value> &value) {
+    return std::dynamic_pointer_cast<ast::IntLit>(value) != nullptr ||
+           std::dynamic_pointer_cast<ast::FloatLit>(value) != nullptr;
+}
+
+static void normalize_update_term(char *op, std::shared_ptr<ast::Value> *value) {
+    if (auto int_lit = std::dynamic_pointer_cast<ast::IntLit>(*value)) {
+        if (int_lit->val < 0 && int_lit->val != std::numeric_limits<int>::min()) {
+            int_lit->val = -int_lit->val;
+            *op = *op == '-' ? '+' : '-';
+        }
+    } else if (auto float_lit = std::dynamic_pointer_cast<ast::FloatLit>(*value)) {
+        if (float_lit->val < 0) {
+            float_lit->val = -float_lit->val;
+            if (!float_lit->raw.empty() && (float_lit->raw[0] == '-' || float_lit->raw[0] == '+')) {
+                float_lit->raw.erase(float_lit->raw.begin());
+            }
+            *op = *op == '-' ? '+' : '-';
+        }
+    }
+}
+
+static std::string ast_value_to_sql(const std::shared_ptr<ast::Value> &value) {
+    if (auto int_lit = std::dynamic_pointer_cast<ast::IntLit>(value)) {
+        return std::to_string(int_lit->val);
+    }
+    if (auto float_lit = std::dynamic_pointer_cast<ast::FloatLit>(value)) {
+        if (!float_lit->raw.empty()) {
+            return float_lit->raw;
+        }
+        return std::to_string(float_lit->val);
+    }
+    if (auto str_lit = std::dynamic_pointer_cast<ast::StringLit>(value)) {
+        return "'" + str_lit->val + "'";
+    }
+    return "0";
+}
+
+struct ParsedUpdateAssignment {
+    std::shared_ptr<ast::SetClause> clause;
+    std::string parser_sql;
+    bool has_chained_arithmetic = false;
+};
+
+static bool parse_update_assignment(const std::string &assignment, ParsedUpdateAssignment *parsed) {
+    size_t eq_pos = find_char_outside_string(assignment, 0, '=');
+    if (eq_pos == std::string::npos) {
+        return false;
+    }
+    std::string lhs = trim_sql_copy(assignment.substr(0, eq_pos));
+    std::string rhs = trim_sql_copy(assignment.substr(eq_pos + 1));
+    size_t lhs_pos = 0;
+    std::string lhs_ident;
+    if (!parse_identifier_token(lhs, &lhs_pos, &lhs_ident)) {
+        return false;
+    }
+    skip_sql_spaces(lhs, &lhs_pos);
+    if (lhs_pos != lhs.size()) {
+        return false;
+    }
+
+    size_t value_pos = 0;
+    std::shared_ptr<ast::Value> direct_value;
+    std::string value_sql;
+    if (parse_sql_value_literal(rhs, &value_pos, &direct_value, &value_sql)) {
+        skip_sql_spaces(rhs, &value_pos);
+        if (value_pos == rhs.size()) {
+            parsed->clause = std::make_shared<ast::SetClause>(lhs_ident, direct_value);
+            parsed->parser_sql = lhs_ident + " = " + value_sql;
+            return true;
+        }
+    }
+
+    size_t rhs_pos = 0;
+    std::shared_ptr<ast::Col> rhs_col;
+    std::string rhs_col_sql;
+    if (!parse_sql_col_ref(rhs, &rhs_pos, &rhs_col, &rhs_col_sql)) {
+        return false;
+    }
+    std::vector<ast::SetRhsTerm> terms;
+    while (true) {
+        skip_sql_spaces(rhs, &rhs_pos);
+        if (rhs_pos == rhs.size()) {
+            break;
+        }
+        if (rhs[rhs_pos] != '+' && rhs[rhs_pos] != '-') {
+            return false;
+        }
+        char op = rhs[rhs_pos++];
+        std::shared_ptr<ast::Value> term_value;
+        std::string term_sql;
+        if (!parse_sql_value_literal(rhs, &rhs_pos, &term_value, &term_sql) ||
+            !is_numeric_ast_value(term_value)) {
+            return false;
+        }
+        normalize_update_term(&op, &term_value);
+        terms.push_back({op, term_value});
+    }
+
+    parsed->clause = std::make_shared<ast::SetClause>(lhs_ident, rhs_col, terms);
+    parsed->has_chained_arithmetic = terms.size() > 1;
+    parsed->parser_sql = lhs_ident + " = " + rhs_col_sql;
+    if (!terms.empty()) {
+        parsed->parser_sql += " ";
+        parsed->parser_sql.push_back(terms.front().op == '-' ? '-' : '+');
+        parsed->parser_sql += ast_value_to_sql(terms.front().val);
+    }
+    return true;
+}
+
+static std::vector<std::string> split_assignments_outside_string(const std::string &set_body) {
+    std::vector<std::string> assignments;
+    bool in_string = false;
+    size_t start = 0;
+    for (size_t i = 0; i < set_body.size(); ++i) {
+        if (set_body[i] == '\'') {
+            in_string = !in_string;
+        } else if (!in_string && set_body[i] == ',') {
+            assignments.push_back(set_body.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    assignments.push_back(set_body.substr(start));
+    return assignments;
+}
+
+static bool prepare_update_set_rewrite(const std::string &sql, std::string *parser_sql,
+                                       std::vector<std::shared_ptr<ast::SetClause>> *set_clauses) {
+    size_t pos = 0;
+    skip_sql_spaces(sql, &pos);
+    if (!match_keyword_at(sql, pos, "UPDATE")) {
+        return false;
+    }
+    size_t set_pos = find_keyword_outside_string(sql, pos + std::strlen("UPDATE"), "SET");
+    if (set_pos == std::string::npos) {
+        return false;
+    }
+    size_t semicolon_pos = find_char_outside_string(sql, set_pos, ';');
+    size_t where_pos = find_keyword_outside_string(sql, set_pos + std::strlen("SET"), "WHERE");
+    if (where_pos != std::string::npos && semicolon_pos != std::string::npos && where_pos > semicolon_pos) {
+        where_pos = std::string::npos;
+    }
+    size_t set_end = where_pos != std::string::npos ? where_pos :
+                     (semicolon_pos != std::string::npos ? semicolon_pos : sql.size());
+    std::string set_body = sql.substr(set_pos + std::strlen("SET"), set_end - (set_pos + std::strlen("SET")));
+    std::vector<std::string> assignment_texts = split_assignments_outside_string(set_body);
+    std::vector<ParsedUpdateAssignment> parsed_assignments;
+    parsed_assignments.reserve(assignment_texts.size());
+    bool needs_rewrite = false;
+    for (auto &assignment : assignment_texts) {
+        if (trim_sql_copy(assignment).empty()) {
+            return false;
+        }
+        ParsedUpdateAssignment parsed;
+        if (!parse_update_assignment(assignment, &parsed)) {
+            return false;
+        }
+        needs_rewrite = needs_rewrite || parsed.has_chained_arithmetic;
+        parsed_assignments.push_back(std::move(parsed));
+    }
+    if (!needs_rewrite) {
+        return false;
+    }
+
+    std::string rewritten = sql.substr(0, set_pos + std::strlen("SET"));
+    rewritten += " ";
+    for (size_t i = 0; i < parsed_assignments.size(); ++i) {
+        if (i > 0) {
+            rewritten += ", ";
+        }
+        rewritten += parsed_assignments[i].parser_sql;
+        set_clauses->push_back(parsed_assignments[i].clause);
+    }
+    rewritten += sql.substr(set_end);
+    *parser_sql = std::move(rewritten);
+    return true;
+}
+
 static std::string normalize_sql(const std::string &sql) {
     std::string normalized_sql = sql;
     while (!normalized_sql.empty() && std::isspace(static_cast<unsigned char>(normalized_sql.back()))) {
@@ -365,14 +719,24 @@ static std::string normalize_sql(const std::string &sql) {
 }
 
 static std::shared_ptr<ast::TreeNode> parse_sql_tree(const std::string &sql) {
+    std::string parser_sql = sql;
+    std::vector<std::shared_ptr<ast::SetClause>> rewritten_set_clauses;
+    bool has_update_set_rewrite = prepare_update_set_rewrite(sql, &parser_sql, &rewritten_set_clauses);
     pthread_mutex_lock(buffer_mutex);
-    YY_BUFFER_STATE buf = yy_scan_string(sql.c_str());
+    YY_BUFFER_STATE buf = yy_scan_string(parser_sql.c_str());
     int parse_result = yyparse();
     std::shared_ptr<ast::TreeNode> parse_tree_local = parse_result == 0 ? ast::parse_tree : nullptr;
     yy_delete_buffer(buf);
     pthread_mutex_unlock(buffer_mutex);
     if (parse_result != 0 || parse_tree_local == nullptr) {
         throw RMDBError("parse failure");
+    }
+    if (has_update_set_rewrite) {
+        auto update = std::dynamic_pointer_cast<ast::UpdateStmt>(parse_tree_local);
+        if (update == nullptr) {
+            throw RMDBError("parse failure");
+        }
+        update->set_clauses = std::move(rewritten_set_clauses);
     }
     return parse_tree_local;
 }
@@ -685,7 +1049,8 @@ void *client_handler(void *sock_fd) {
         Context *context = new Context(lock_manager.get(), log_manager.get(), nullptr, data_send, &offset);
         context->session_serializable_ = session_serializable;
         context->skip_wal_flush_ = true;
-        bool static_checkpoint_request = IsStaticCheckpointSql(data_recv);
+        std::string normalized_sql = wire::normalize_sql(data_recv);
+        bool static_checkpoint_request = IsStaticCheckpointSql(normalized_sql.c_str());
         std::unique_lock<std::shared_mutex> checkpoint_unique_lock(checkpoint_mutex, std::defer_lock);
         std::shared_lock<std::shared_mutex> checkpoint_shared_lock(checkpoint_mutex, std::defer_lock);
         if (static_checkpoint_request) {
@@ -694,16 +1059,28 @@ void *client_handler(void *sock_fd) {
             checkpoint_shared_lock.lock();
         }
         SetTransaction(&txn_id, context);
+        std::string parser_sql = normalized_sql;
+        std::vector<std::shared_ptr<ast::SetClause>> rewritten_set_clauses;
+        bool has_update_set_rewrite =
+            wire::prepare_update_set_rewrite(normalized_sql, &parser_sql, &rewritten_set_clauses);
 
         // flex/bison 使用全局状态，解析必须串行；但语义分析及之后的阶段
         // 只读取共享 catalog，移出全局锁以提升多连接并发度
         pthread_mutex_lock(buffer_mutex);
-        YY_BUFFER_STATE buf = yy_scan_string(data_recv);
+        YY_BUFFER_STATE buf = yy_scan_string(parser_sql.c_str());
         int parse_result = yyparse();
         std::shared_ptr<ast::TreeNode> parse_tree_local =
             parse_result == 0 ? ast::parse_tree : nullptr;
         yy_delete_buffer(buf);
         pthread_mutex_unlock(buffer_mutex);
+        if (parse_result == 0 && has_update_set_rewrite && parse_tree_local != nullptr) {
+            auto update = std::dynamic_pointer_cast<ast::UpdateStmt>(parse_tree_local);
+            if (update == nullptr) {
+                parse_result = 1;
+            } else {
+                update->set_clauses = std::move(rewritten_set_clauses);
+            }
+        }
         if (parse_result == 0) {
             if (parse_tree_local != nullptr) {
                 try {

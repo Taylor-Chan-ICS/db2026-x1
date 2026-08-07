@@ -115,6 +115,16 @@ std::shared_ptr<Query> Analyze::do_analyze(std::shared_ptr<ast::TreeNode> parse)
                     throw IncompatibleTypeError(coltype2str(col->type), coltype2str(rhs_col->type));
                 }
                 set_clause.op = sv_set_clause->op;
+                for (auto &sv_term : sv_set_clause->rhs_terms) {
+                    Value term = convert_sv_value(sv_term.val);
+                    if (col->type == TYPE_FLOAT && term.type == TYPE_INT) {
+                        term.set_float(static_cast<float>(term.int_val));
+                    }
+                    if (term.type != col->type) {
+                        throw IncompatibleTypeError(coltype2str(col->type), coltype2str(term.type));
+                    }
+                    set_clause.rhs_terms.push_back({sv_term.op, term});
+                }
             }
             if (sv_set_clause->val != nullptr) {
                 set_clause.rhs = convert_sv_value(sv_set_clause->val);

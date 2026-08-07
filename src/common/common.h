@@ -117,12 +117,18 @@ struct Condition {
     Value rhs_val;    // right-hand side value
 };
 
+struct SetRhsTerm {
+    char op;
+    Value rhs;
+};
+
 struct SetClause {
     TabCol lhs;
     Value rhs;
     bool is_rhs_col = false;
     TabCol rhs_col;
     char op = 0;
+    std::vector<SetRhsTerm> rhs_terms;
 };
 
 struct AggregateOperand {

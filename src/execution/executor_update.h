@@ -58,21 +58,25 @@ class UpdateExecutor : public AbstractExecutor {
                 auto rhs_col = tab_.get_col(set_clause.rhs_col.col_name);
                 char *dst = new_rec->data + col->offset;
                 char *src = rec->data + rhs_col->offset;
-                if (set_clause.op == 0) {
+                if (set_clause.rhs_terms.empty()) {
                     memcpy(dst, src, col->len);
                     continue;
                 }
                 if (col->type == TYPE_INT) {
-                    int lhs = *reinterpret_cast<int *>(src);
-                    int rhs = set_clause.rhs.type == TYPE_INT ? set_clause.rhs.int_val
-                                                              : static_cast<int>(set_clause.rhs.float_val);
-                    int result = set_clause.op == '-' ? lhs - rhs : lhs + rhs;
+                    int result = *reinterpret_cast<int *>(src);
+                    for (const auto &term : set_clause.rhs_terms) {
+                        int rhs = term.rhs.type == TYPE_INT ? term.rhs.int_val
+                                                            : static_cast<int>(term.rhs.float_val);
+                        result = term.op == '-' ? result - rhs : result + rhs;
+                    }
                     memcpy(dst, &result, sizeof(int));
                 } else if (col->type == TYPE_FLOAT) {
-                    float lhs = *reinterpret_cast<float *>(src);
-                    float rhs = set_clause.rhs.type == TYPE_INT ? static_cast<float>(set_clause.rhs.int_val)
-                                                                : set_clause.rhs.float_val;
-                    float result = set_clause.op == '-' ? lhs - rhs : lhs + rhs;
+                    float result = *reinterpret_cast<float *>(src);
+                    for (const auto &term : set_clause.rhs_terms) {
+                        float rhs = term.rhs.type == TYPE_INT ? static_cast<float>(term.rhs.int_val)
+                                                              : term.rhs.float_val;
+                        result = term.op == '-' ? result - rhs : result + rhs;
+                    }
                     memcpy(dst, &result, sizeof(float));
                 } else {
                     throw IncompatibleTypeError(coltype2str(col->type), coltype2str(col->type));
