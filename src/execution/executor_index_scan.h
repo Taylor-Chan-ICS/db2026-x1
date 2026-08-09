@@ -215,6 +215,7 @@ class IndexScanExecutor : public AbstractExecutor {
 
         matched_rids_ = ih->collect_rids(lower.data(), has_lower, lower_inclusive,
                                          upper.data(), has_upper, upper_inclusive);
+        txn_manager_->append_visible_version_rids(real_tab_name_, fed_conds_, cols_, &matched_rids_, context_);
         std::sort(matched_rids_.begin(), matched_rids_.end(), [](const Rid &lhs, const Rid &rhs) {
             if (lhs.page_no != rhs.page_no) {
                 return lhs.page_no < rhs.page_no;

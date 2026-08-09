@@ -500,8 +500,26 @@ static bool parse_sql_value_literal(const std::string &text, size_t *pos,
     if (*pos < text.size() && text[*pos] == '.') {
         is_float = true;
         ++(*pos);
+        size_t frac_start = *pos;
         while (*pos < text.size() && std::isdigit(static_cast<unsigned char>(text[*pos]))) {
             ++(*pos);
+        }
+        has_digits = has_digits || *pos > frac_start;
+    }
+    if (has_digits && *pos < text.size() && (text[*pos] == 'e' || text[*pos] == 'E')) {
+        size_t exp_pos = *pos;
+        ++(*pos);
+        if (*pos < text.size() && (text[*pos] == '+' || text[*pos] == '-')) {
+            ++(*pos);
+        }
+        size_t exp_digits = *pos;
+        while (*pos < text.size() && std::isdigit(static_cast<unsigned char>(text[*pos]))) {
+            ++(*pos);
+        }
+        if (*pos == exp_digits) {
+            *pos = exp_pos;
+        } else {
+            is_float = true;
         }
     }
     if (!has_digits || (*pos < text.size() && is_sql_ident_char(static_cast<unsigned char>(text[*pos])))) {

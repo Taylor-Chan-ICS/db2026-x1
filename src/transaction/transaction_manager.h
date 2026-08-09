@@ -85,6 +85,10 @@ public:
 
     std::vector<Rid> get_all_rids(const std::string &tab_name, Context *context);
 
+    void append_visible_version_rids(const std::string &tab_name, const std::vector<Condition> &conds,
+                                     const std::vector<ColMeta> &cols, std::vector<Rid> *rids,
+                                     Context *context);
+
     void record_select_read(const std::string &tab_name, const std::vector<Condition> &conds,
                             const std::vector<ColMeta> &cols, const std::vector<Rid> &rids, Context *context);
 

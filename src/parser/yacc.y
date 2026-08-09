@@ -53,6 +53,7 @@ TRANSACTION ISOLATION LEVEL SNAPSHOT SERIALIZABLE
 %type <sv_select_items> select_list
 %type <sv_set_clause> setClause
 %type <sv_set_clauses> setClauses
+%type <sv_set_terms> setRhsTerms setRhsTerm
 %type <sv_cond> condition
 %type <sv_conds> whereClause optWhereClause opt_having_clause having_clause
 %type <sv_orderby>  order_clause
@@ -456,31 +457,40 @@ setClause:
     {
         $$ = std::make_shared<SetClause>($1, $3);
     }
-    |   colName '=' col '+' value
+    |   colName '=' col setRhsTerms
     {
-        $$ = std::make_shared<SetClause>($1, $3, '+', $5);
+        $$ = std::make_shared<SetClause>($1, $3, $4);
     }
-    |   colName '=' col VALUE_INT
+    ;
+
+setRhsTerms:
+        setRhsTerm
     {
-        auto delta = std::make_shared<IntLit>($4);
-        char op = delta->val < 0 ? '-' : '+';
-        if (delta->val < 0) {
-            delta->val = -delta->val;
-        }
-        $$ = std::make_shared<SetClause>($1, $3, op, delta);
+        $$ = $1;
     }
-    |   colName '=' col VALUE_FLOAT
+    |   setRhsTerms setRhsTerm
     {
-        auto delta = std::make_shared<FloatLit>($4, $<sv_str>4);
-        char op = delta->val < 0 ? '-' : '+';
-        if (delta->val < 0) {
-            delta->val = -delta->val;
-        }
-        $$ = std::make_shared<SetClause>($1, $3, op, delta);
+        $$ = $1;
+        $$.insert($$.end(), $2.begin(), $2.end());
     }
-    |   colName '=' col '-' value
+    ;
+
+setRhsTerm:
+        '+' value
     {
-        $$ = std::make_shared<SetClause>($1, $3, '-', $5);
+        $$ = std::vector<SetRhsTerm>{{'+', $2}};
+    }
+    |   '-' value
+    {
+        $$ = std::vector<SetRhsTerm>{{'-', $2}};
+    }
+    |   VALUE_INT
+    {
+        $$ = std::vector<SetRhsTerm>{{'+', std::make_shared<IntLit>($1)}};
+    }
+    |   VALUE_FLOAT
+    {
+        $$ = std::vector<SetRhsTerm>{{'+', std::make_shared<FloatLit>($1, $<sv_str>1)}};
     }
     ;
 

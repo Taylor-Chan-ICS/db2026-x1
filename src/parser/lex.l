@@ -13,6 +13,7 @@
 %{
 #include "ast.h"
 #include "yacc.tab.h"
+#include <cstdlib>
 #include <iostream>
 
 // automatically update location
@@ -38,9 +39,10 @@ sign "+"|"-"
 identifier {alpha}(_|{alpha}|{digit})*
 path_token [^ \t\r\n;]+
 value_int {sign}?{digit}+
-value_float {sign}?{digit}+\.({digit}+)?
+exponent [eE]{sign}?{digit}+
+value_float {sign}?(({digit}+\.({digit}+)?|\.{digit}+){exponent}?|{digit}+{exponent})
 value_string '[^']*'
-single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
+single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."|"+"|"-"
 
 %x STATE_COMMENT LOAD_PATH
 
@@ -114,7 +116,6 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
 "ORDER" { return ORDER; }
 "BY" {  return BY;  }
 "ASC" { return ASC; }
-"DESC" { return DESC; }
 "ENABLE_NESTLOOP" { return ENABLE_NESTLOOP; }
 "ENABLE_SORTMERGE" { return ENABLE_SORTMERGE; }
 "OUTPUT_FILE" {
@@ -149,7 +150,7 @@ single_op ";"|"("|")"|","|"*"|"="|">"|"<"|"."
     return VALUE_INT;
 }
 {value_float} {
-    yylval->sv_float = atof(yytext);
+    yylval->sv_float = strtof(yytext, nullptr);
     yylval->sv_str = yytext;
     return VALUE_FLOAT;
 }

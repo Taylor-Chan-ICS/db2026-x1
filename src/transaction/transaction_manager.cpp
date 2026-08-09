@@ -288,6 +288,55 @@ std::vector<Rid> TransactionManager::get_all_rids(const std::string &tab_name, C
     return result;
 }
 
+void TransactionManager::append_visible_version_rids(const std::string &tab_name,
+                                                     const std::vector<Condition> &conds,
+                                                     const std::vector<ColMeta> &cols,
+                                                     std::vector<Rid> *rids, Context *context) {
+    Transaction *txn = context == nullptr ? nullptr : context->txn_;
+    if (txn == nullptr || rids == nullptr) {
+        return;
+    }
+    auto rid_key = [](const Rid &rid) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(rid.page_no)) << 32) |
+               static_cast<uint32_t>(rid.slot_no);
+    };
+    std::unordered_set<uint64_t> seen;
+    seen.reserve(rids->size());
+    for (const auto &rid : *rids) {
+        seen.insert(rid_key(rid));
+    }
+
+    std::shared_lock<std::shared_mutex> lock(mvcc_latch_);
+    auto range_it = versions_.lower_bound(
+        VersionKey{tab_name, Rid{std::numeric_limits<int>::min(), std::numeric_limits<int>::min()}});
+    for (; range_it != versions_.end() && range_it->first.tab_name == tab_name; ++range_it) {
+        const Rid &rid = range_it->first.rid;
+        if (seen.count(rid_key(rid)) > 0) {
+            continue;
+        }
+        const VersionRecord *visible = nullptr;
+        for (auto vit = range_it->second.rbegin(); vit != range_it->second.rend(); ++vit) {
+            bool is_visible = false;
+            if (vit->txn_id == txn->get_transaction_id()) {
+                is_visible = true;
+            } else {
+                is_visible = vit->commit_ts != INVALID_TS && vit->commit_ts <= txn->get_start_ts();
+            }
+            if (is_visible) {
+                visible = &(*vit);
+                break;
+            }
+        }
+        if (visible == nullptr || visible->deleted || visible->record == nullptr) {
+            continue;
+        }
+        if (record_satisfies_conds(visible->record.get(), cols, conds)) {
+            rids->push_back(rid);
+            seen.insert(rid_key(rid));
+        }
+    }
+}
+
 void TransactionManager::record_select_read(const std::string &tab_name, const std::vector<Condition> &conds,
                                             const std::vector<ColMeta> &cols, const std::vector<Rid> &rids,
                                             Context *context) {
@@ -493,26 +542,60 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
     }
 
     auto &reader_out = ssi_rw_out_[reader];
-    auto &reader_in = ssi_rw_in_[reader];
-    auto &writer_out = ssi_rw_out_[writer];
     auto &writer_in = ssi_rw_in_[writer];
     if (reader_out.count(writer) > 0) {
         return false;
     }
 
-    auto has_live_peer = [&](const std::set<txn_id_t> &peers) {
-        for (txn_id_t peer : peers) {
-            if (ssi_aborted_.count(peer) == 0 && ssi_start_ts_.count(peer) > 0) {
+    auto finish_ts = [&](txn_id_t txn_id) {
+        auto it = ssi_finish_ts_.find(txn_id);
+        return it == ssi_finish_ts_.end() ? std::numeric_limits<timestamp_t>::max() : it->second;
+    };
+    auto overlaps = [&](txn_id_t lhs, txn_id_t rhs) {
+        auto lhs_start = ssi_start_ts_.find(lhs);
+        auto rhs_start = ssi_start_ts_.find(rhs);
+        if (lhs_start == ssi_start_ts_.end() || rhs_start == ssi_start_ts_.end() ||
+            ssi_aborted_.count(lhs) > 0 || ssi_aborted_.count(rhs) > 0) {
+            return false;
+        }
+        return lhs_start->second < finish_ts(rhs) && rhs_start->second < finish_ts(lhs);
+    };
+    auto existing_edge_relevant = [&](txn_id_t from, txn_id_t to) {
+        auto from_it = ssi_rw_out_.find(from);
+        if (from_it == ssi_rw_out_.end() || from_it->second.count(to) == 0) {
+            return false;
+        }
+        return overlaps(from, to);
+    };
+    auto has_relevant_out = [&](txn_id_t pivot, txn_id_t incoming) {
+        auto out_it = ssi_rw_out_.find(pivot);
+        if (out_it == ssi_rw_out_.end()) {
+            return false;
+        }
+        for (txn_id_t out : out_it->second) {
+            if (out != incoming && existing_edge_relevant(pivot, out) && overlaps(incoming, out)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto has_relevant_in = [&](txn_id_t pivot, txn_id_t outgoing) {
+        auto in_it = ssi_rw_in_.find(pivot);
+        if (in_it == ssi_rw_in_.end()) {
+            return false;
+        }
+        for (txn_id_t in : in_it->second) {
+            if (in != outgoing && existing_edge_relevant(in, pivot) && overlaps(in, outgoing)) {
                 return true;
             }
         }
         return false;
     };
 
-    bool closes_dangerous_structure = writer_out.count(reader) > 0 ||
-                                      reader_in.count(writer) > 0 ||
-                                      has_live_peer(writer_out) ||
-                                      has_live_peer(reader_in);
+    bool closes_dangerous_structure = overlaps(reader, writer) &&
+                                      (existing_edge_relevant(writer, reader) ||
+                                       has_relevant_out(writer, reader) ||
+                                       has_relevant_in(reader, writer));
     writer_in.insert(reader);
     reader_out.insert(writer);
 
