@@ -33,6 +33,12 @@ Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager
         std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
         txn->set_start_ts(last_commit_ts_.load());
         active_start_ts_.insert(txn->get_start_ts());
+        txn_id_t txn_id = txn->get_transaction_id();
+        ssi_start_ts_[txn_id] = txn->get_start_ts();
+        ssi_finish_ts_.erase(txn_id);
+        ssi_aborted_.erase(txn_id);
+        ssi_rw_in_[txn_id];
+        ssi_rw_out_[txn_id];
     }
     txn->set_serializable(default_serializable_);
     // BEGIN 日志延迟到第一条 DML 写日志前再补写（见各 DML 执行器），
@@ -60,6 +66,7 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
         timestamp_t commit_ts = last_commit_ts_.load() + 1;
         last_commit_ts_.store(commit_ts);
         txn->set_commit_ts(commit_ts);
+        ssi_finish_ts_[txn->get_transaction_id()] = commit_ts;
         auto keys_it = txn_version_keys_.find(txn->get_transaction_id());
         if (keys_it != txn_version_keys_.end()) {
             for (auto &key : keys_it->second) {
@@ -77,9 +84,9 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
             }
         }
     }
+    txn->set_state(TransactionState::COMMITTED);
     ClearWriteSet(txn);
     remove_txn_metadata(txn);
-    txn->set_state(TransactionState::COMMITTED);
 }
 
 void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
@@ -142,6 +149,11 @@ void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
         }
     }
     ClearWriteSet(txn);
+    txn->set_state(TransactionState::ABORTED);
+    {
+        std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
+        ssi_aborted_.insert(txn->get_transaction_id());
+    }
     remove_txn_metadata(txn);
     if (log_manager != nullptr && txn->get_prev_lsn() != INVALID_LSN) {
         AbortLogRecord log_record(txn->get_transaction_id());
@@ -150,7 +162,6 @@ void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
         txn->set_prev_lsn(lsn);
         log_manager->flush_log_to_disk();
     }
-    txn->set_state(TransactionState::ABORTED);
 }
 
 void TransactionManager::abort_running_transactions(LogManager *log_manager) {
@@ -476,30 +487,51 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
     if (reader == writer || reader == INVALID_TXN_ID || writer == INVALID_TXN_ID) {
         return false;
     }
+    if (ssi_start_ts_.count(reader) == 0 || ssi_start_ts_.count(writer) == 0 ||
+        ssi_aborted_.count(reader) > 0 || ssi_aborted_.count(writer) > 0) {
+        return false;
+    }
+
+    auto &reader_out = ssi_rw_out_[reader];
+    auto &reader_in = ssi_rw_in_[reader];
+    auto &writer_out = ssi_rw_out_[writer];
+    auto &writer_in = ssi_rw_in_[writer];
+    if (reader_out.count(writer) > 0) {
+        return false;
+    }
+
+    auto has_live_peer = [&](const std::set<txn_id_t> &peers) {
+        for (txn_id_t peer : peers) {
+            if (ssi_aborted_.count(peer) == 0 && ssi_start_ts_.count(peer) > 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    bool closes_dangerous_structure = writer_out.count(reader) > 0 ||
+                                      reader_in.count(writer) > 0 ||
+                                      has_live_peer(writer_out) ||
+                                      has_live_peer(reader_in);
+    writer_in.insert(reader);
+    reader_out.insert(writer);
+
     auto reader_it = txn_map.find(reader);
+    if (reader_it != txn_map.end() && reader_it->second != nullptr) {
+        reader_it->second->rw_out().insert(writer);
+    }
     auto writer_it = txn_map.find(writer);
-    if (reader_it == txn_map.end() || writer_it == txn_map.end()) {
-        return false;
+    if (writer_it != txn_map.end() && writer_it->second != nullptr) {
+        writer_it->second->rw_in().insert(reader);
     }
-    Transaction *reader_txn = reader_it->second;
-    Transaction *writer_txn = writer_it->second;
-    if (reader_txn->get_state() == TransactionState::ABORTED ||
-        writer_txn->get_state() == TransactionState::ABORTED) {
-        return false;
-    }
-    bool closes_dangerous_structure = writer_txn->rw_out().count(reader) > 0 ||
-                                      reader_txn->rw_in().count(writer) > 0 ||
-                                      !writer_txn->rw_out().empty() ||
-                                      !reader_txn->rw_in().empty();
-    writer_txn->rw_in().insert(reader);
-    reader_txn->rw_out().insert(writer);
     return closes_dangerous_structure;
 }
 
 void TransactionManager::remove_txn_metadata(Transaction *txn) {
     txn_id_t txn_id = txn->get_transaction_id();
     std::unique_lock<std::shared_mutex> lock(mvcc_latch_);
-    if (!predicate_reads_.empty()) {
+    bool remove_predicate_reads = txn->get_state() == TransactionState::ABORTED;
+    if (remove_predicate_reads && !predicate_reads_.empty()) {
         for (auto it = predicate_reads_.begin(); it != predicate_reads_.end();) {
             if (it->txn_id == txn_id) {
                 it = predicate_reads_.erase(it);
@@ -555,11 +587,25 @@ void TransactionManager::remove_txn_metadata(Transaction *txn) {
         txn->rw_out().clear();
     }
     // 事务结束，从活跃集合中移除其 start_ts 并推进版本回收
+    if (txn->get_state() == TransactionState::ABORTED) {
+        ssi_start_ts_.erase(txn_id);
+        ssi_finish_ts_.erase(txn_id);
+        ssi_aborted_.erase(txn_id);
+        ssi_rw_in_.erase(txn_id);
+        ssi_rw_out_.erase(txn_id);
+        for (auto &[_, peers] : ssi_rw_in_) {
+            peers.erase(txn_id);
+        }
+        for (auto &[_, peers] : ssi_rw_out_) {
+            peers.erase(txn_id);
+        }
+    }
     auto ts_it = active_start_ts_.find(txn->get_start_ts());
     if (ts_it != active_start_ts_.end()) {
         active_start_ts_.erase(ts_it);
     }
     gc_versions_unlocked();
+    gc_ssi_history_unlocked();
 }
 
 void TransactionManager::gc_versions_unlocked() {
@@ -589,6 +635,34 @@ void TransactionManager::gc_versions_unlocked() {
         } else if (keep_from > 0) {
             versions.erase(versions.begin(), versions.begin() + keep_from);
         }
+    }
+}
+
+void TransactionManager::gc_ssi_history_unlocked() {
+    timestamp_t watermark = watermark_unlocked();
+    std::vector<txn_id_t> expired;
+    for (auto &[txn_id, finish_ts] : ssi_finish_ts_) {
+        if (finish_ts <= watermark) {
+            expired.push_back(txn_id);
+        }
+    }
+    for (txn_id_t txn_id : expired) {
+        ssi_finish_ts_.erase(txn_id);
+        ssi_start_ts_.erase(txn_id);
+        ssi_aborted_.erase(txn_id);
+        ssi_rw_in_.erase(txn_id);
+        ssi_rw_out_.erase(txn_id);
+        for (auto &[_, peers] : ssi_rw_in_) {
+            peers.erase(txn_id);
+        }
+        for (auto &[_, peers] : ssi_rw_out_) {
+            peers.erase(txn_id);
+        }
+        predicate_reads_.erase(std::remove_if(predicate_reads_.begin(), predicate_reads_.end(),
+                                              [&](const PredicateRead &read) {
+                                                  return read.txn_id == txn_id;
+                                              }),
+                               predicate_reads_.end());
     }
 }
 

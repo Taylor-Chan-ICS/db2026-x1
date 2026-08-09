@@ -212,11 +212,17 @@ struct SelectItem : public TreeNode {
             expr(std::move(expr_)), alias(std::move(alias_)) {}
 };
 
+struct SetRhsTerm {
+    char op;
+    std::shared_ptr<Value> val;
+};
+
 struct SetClause : public TreeNode {
     std::string col_name;
     std::shared_ptr<Value> val;
     std::shared_ptr<Col> rhs_col;
     char op;
+    std::vector<SetRhsTerm> rhs_terms;
 
     SetClause(std::string col_name_, std::shared_ptr<Value> val_) :
             col_name(std::move(col_name_)), val(std::move(val_)), op(0) {}
@@ -225,7 +231,18 @@ struct SetClause : public TreeNode {
             col_name(std::move(col_name_)), rhs_col(std::move(rhs_col_)), op(0) {}
 
     SetClause(std::string col_name_, std::shared_ptr<Col> rhs_col_, char op_, std::shared_ptr<Value> val_) :
-            col_name(std::move(col_name_)), val(std::move(val_)), rhs_col(std::move(rhs_col_)), op(op_) {}
+            col_name(std::move(col_name_)), val(std::move(val_)), rhs_col(std::move(rhs_col_)), op(op_) {
+        if (op_ != 0 && val != nullptr) {
+            rhs_terms.push_back({op_, val});
+        }
+    }
+
+    SetClause(std::string col_name_, std::shared_ptr<Col> rhs_col_, std::vector<SetRhsTerm> rhs_terms_) :
+            col_name(std::move(col_name_)),
+            val(rhs_terms_.empty() ? nullptr : rhs_terms_.front().val),
+            rhs_col(std::move(rhs_col_)),
+            op(rhs_terms_.empty() ? 0 : rhs_terms_.front().op),
+            rhs_terms(std::move(rhs_terms_)) {}
 };
 
 struct BinaryExpr : public TreeNode {
