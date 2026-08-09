@@ -364,7 +364,7 @@ void TransactionManager::record_select_read(const std::string &tab_name, const s
                 continue;
             }
             bool invisible = version.commit_ts == INVALID_TS || version.commit_ts > txn->get_start_ts();
-            if (!invisible || version.deleted) {
+            if (!invisible || version.record == nullptr) {
                 continue;
             }
             if (record_satisfies_conds(version.record.get(), cols, conds)) {
@@ -567,13 +567,39 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
         }
         return overlaps(from, to);
     };
+    // For three-transaction SSI chains, Tout must be the first committed txn.
+    auto committed_before = [&](txn_id_t earlier, txn_id_t later) {
+        timestamp_t earlier_finish = finish_ts(earlier);
+        return earlier_finish != std::numeric_limits<timestamp_t>::max() && earlier_finish < finish_ts(later);
+    };
+    auto txns_distinct = [](txn_id_t first, txn_id_t second, txn_id_t third) {
+        return first != second && second != third && first != third;
+    };
+    auto dangerous_new_incoming = [&](txn_id_t incoming, txn_id_t pivot, txn_id_t outgoing) {
+        if (!txns_distinct(incoming, pivot, outgoing)) {
+            return false;
+        }
+        return existing_edge_relevant(pivot, outgoing) &&
+               overlaps(incoming, outgoing) &&
+               committed_before(outgoing, incoming) &&
+               committed_before(outgoing, pivot);
+    };
+    auto dangerous_new_outgoing = [&](txn_id_t incoming, txn_id_t pivot, txn_id_t outgoing) {
+        if (!txns_distinct(incoming, pivot, outgoing)) {
+            return false;
+        }
+        return existing_edge_relevant(incoming, pivot) &&
+               overlaps(incoming, outgoing) &&
+               committed_before(outgoing, incoming) &&
+               committed_before(outgoing, pivot);
+    };
     auto has_relevant_out = [&](txn_id_t pivot, txn_id_t incoming) {
         auto out_it = ssi_rw_out_.find(pivot);
         if (out_it == ssi_rw_out_.end()) {
             return false;
         }
         for (txn_id_t out : out_it->second) {
-            if (out != incoming && existing_edge_relevant(pivot, out) && overlaps(incoming, out)) {
+            if (dangerous_new_incoming(incoming, pivot, out)) {
                 return true;
             }
         }
@@ -585,7 +611,7 @@ bool TransactionManager::add_rw_dependency(txn_id_t reader, txn_id_t writer) {
             return false;
         }
         for (txn_id_t in : in_it->second) {
-            if (in != outgoing && existing_edge_relevant(in, pivot) && overlaps(in, outgoing)) {
+            if (dangerous_new_outgoing(in, pivot, outgoing)) {
                 return true;
             }
         }
