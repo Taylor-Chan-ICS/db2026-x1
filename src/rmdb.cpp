@@ -785,7 +785,8 @@ static std::vector<ColMeta> describe_prepared_statement(const std::string &sql, 
     return stmt->root->cols();
 }
 
-static ExecResult execute_sql(const std::string &sql, txn_id_t *txn_id, bool *session_serializable) {
+static ExecResult execute_sql(const std::string &sql, txn_id_t *txn_id, bool *session_serializable,
+                              bool keep_txn_open = false) {
     std::string normalized_sql = normalize_sql(sql);
     char scratch[BUFFER_LENGTH];
     int offset = 0;
@@ -826,7 +827,7 @@ static ExecResult execute_sql(const std::string &sql, txn_id_t *txn_id, bool *se
         }
         *session_serializable = context.session_serializable_;
         portal->drop();
-        if (context.txn_ != nullptr && context.txn_->get_txn_mode() == false &&
+        if (!keep_txn_open && context.txn_ != nullptr && context.txn_->get_txn_mode() == false &&
             context.txn_->get_state() != TransactionState::COMMITTED &&
             context.txn_->get_state() != TransactionState::ABORTED) {
             txn_manager->commit(context.txn_, context.log_mgr_);
@@ -949,6 +950,12 @@ static void handle_exec_batch(int fd, const Frame &frame, const std::unordered_m
     if (op_count == 0 || op_count > 256) throw RMDBError("invalid operation count");
     std::vector<std::pair<uint16_t, ExecResult>> results;
     uint16_t executed = 0;
+    bool had_open_txn = false;
+    if (*txn_id != INVALID_TXN_ID) {
+        Transaction *open_txn = txn_manager->get_transaction(*txn_id);
+        had_open_txn = open_txn != nullptr && open_txn->get_state() != TransactionState::COMMITTED &&
+                       open_txn->get_state() != TransactionState::ABORTED;
+    }
     try {
         for (uint16_t op = 0; op < op_count; ++op) {
             uint16_t stmt_id = get_u16(frame.payload, off);
@@ -959,13 +966,22 @@ static void handle_exec_batch(int fd, const Frame &frame, const std::unordered_m
             for (auto type : stmt.param_types) {
                 params.push_back(parse_bound_literal(frame.payload, off, type));
             }
-            ExecResult result = execute_sql(bind_sql(stmt, params), txn_id, session_serializable);
+            ExecResult result = execute_sql(bind_sql(stmt, params), txn_id, session_serializable, true);
             if (stmt.result_kind == 1) {
                 results.emplace_back(op, std::move(result));
             }
             executed++;
         }
         if (off != frame.payload.size()) throw RMDBError("EXEC_BATCH trailing bytes");
+        if (!had_open_txn && *txn_id != INVALID_TXN_ID) {
+            Transaction *open_txn = txn_manager->get_transaction(*txn_id);
+            if (open_txn != nullptr && open_txn->get_state() != TransactionState::COMMITTED &&
+                open_txn->get_state() != TransactionState::ABORTED) {
+                txn_manager->commit(open_txn, log_manager.get());
+            }
+            txn_manager->release_transaction(*txn_id);
+            *txn_id = INVALID_TXN_ID;
+        }
         send_batch_result(fd, executed, 0, 0xffff, "", results);
     } catch (TransactionAbortException &e) {
         send_batch_result(fd, executed, 1, executed, e.GetInfo(), {});
