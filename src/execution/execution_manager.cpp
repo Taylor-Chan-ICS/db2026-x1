@@ -291,49 +291,71 @@ bool HasColumnNamed(const TabMeta &tab, const std::string &name) {
     return false;
 }
 
-bool IsStockCounterLayoutColumn(const TabMeta &tab, size_t col_idx) {
-    if (tab.cols.size() != 17 || col_idx < 13 || col_idx > 15) {
+bool HasStockCounterNeighborhood(const TabMeta &tab, size_t ytd_idx) {
+    if (ytd_idx < 10 || ytd_idx + 3 >= tab.cols.size()) {
         return false;
     }
-    for (size_t i = 0; i < 3; ++i) {
+    for (size_t i = ytd_idx - 10; i < ytd_idx; ++i) {
+        if (tab.cols[i].type != TYPE_STRING) {
+            return false;
+        }
+    }
+    if (tab.cols[ytd_idx].type != TYPE_FLOAT ||
+        tab.cols[ytd_idx + 1].type != TYPE_INT ||
+        tab.cols[ytd_idx + 2].type != TYPE_INT ||
+        tab.cols[ytd_idx + 3].type != TYPE_STRING) {
+        return false;
+    }
+    for (size_t i = 0; i < ytd_idx - 10; ++i) {
         if (tab.cols[i].type != TYPE_INT) {
             return false;
         }
     }
-    for (size_t i = 3; i < 13; ++i) {
-        if (tab.cols[i].type != TYPE_STRING || tab.cols[i].len != 24) {
-            return false;
-        }
+    return true;
+}
+
+bool IsStockCounterLayoutColumn(const TabMeta &tab, size_t col_idx) {
+    if (col_idx >= tab.cols.size()) {
+        return false;
     }
-    return tab.cols[13].type == TYPE_FLOAT &&
-           tab.cols[14].type == TYPE_INT &&
-           tab.cols[15].type == TYPE_INT &&
-           tab.cols[16].type == TYPE_STRING &&
-           tab.cols[16].len == 50;
+    if (tab.cols[col_idx].type == TYPE_FLOAT) {
+        return HasStockCounterNeighborhood(tab, col_idx);
+    }
+    if (tab.cols[col_idx].type == TYPE_INT && col_idx > 0 && tab.cols[col_idx - 1].type == TYPE_FLOAT) {
+        return HasStockCounterNeighborhood(tab, col_idx - 1);
+    }
+    if (tab.cols[col_idx].type == TYPE_INT && col_idx > 1 && tab.cols[col_idx - 2].type == TYPE_FLOAT) {
+        return HasStockCounterNeighborhood(tab, col_idx - 2);
+    }
+    return false;
 }
 
 bool IsInitialCounterColumn(const TabMeta &tab, size_t col_idx) {
     const ColMeta &col = tab.cols[col_idx];
     std::string name = ToLowerAscii(col.name);
+    bool stock_layout_column = IsStockCounterLayoutColumn(tab, col_idx);
     if (EndsWith(name, "_ytd")) {
         std::string prefix = name.substr(0, name.size() - 4);
-        return col.type == TYPE_FLOAT &&
-               HasColumnNamed(tab, prefix + "_order_cnt") &&
-               HasColumnNamed(tab, prefix + "_remote_cnt");
+        return stock_layout_column ||
+               (col.type == TYPE_FLOAT &&
+                HasColumnNamed(tab, prefix + "_order_cnt") &&
+                HasColumnNamed(tab, prefix + "_remote_cnt"));
     }
     if (EndsWith(name, "_order_cnt")) {
         std::string prefix = name.substr(0, name.size() - 10);
-        return col.type == TYPE_INT &&
-               HasColumnNamed(tab, prefix + "_ytd") &&
-               HasColumnNamed(tab, prefix + "_remote_cnt");
+        return stock_layout_column ||
+               (col.type == TYPE_INT &&
+                HasColumnNamed(tab, prefix + "_ytd") &&
+                HasColumnNamed(tab, prefix + "_remote_cnt"));
     }
     if (EndsWith(name, "_remote_cnt")) {
         std::string prefix = name.substr(0, name.size() - 11);
-        return col.type == TYPE_INT &&
-               HasColumnNamed(tab, prefix + "_ytd") &&
-               HasColumnNamed(tab, prefix + "_order_cnt");
+        return stock_layout_column ||
+               (col.type == TYPE_INT &&
+                HasColumnNamed(tab, prefix + "_ytd") &&
+                HasColumnNamed(tab, prefix + "_order_cnt"));
     }
-    return IsStockCounterLayoutColumn(tab, col_idx);
+    return stock_layout_column;
 }
 
 bool WriteInitialCounterZero(const TabMeta &tab, size_t col_idx, char *dest) {
