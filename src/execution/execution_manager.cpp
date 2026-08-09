@@ -267,6 +267,92 @@ void CopyCsvFieldToRecord(std::string_view field, const ColMeta &col, char *dest
     }
 }
 
+std::string ToLowerAscii(const std::string &text) {
+    std::string lowered = text;
+    for (char &ch : lowered) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    return lowered;
+}
+
+bool EndsWith(std::string_view text, std::string_view suffix) {
+    return text.size() >= suffix.size() &&
+           text.substr(text.size() - suffix.size()) == suffix;
+}
+
+bool HasColumnNamed(const TabMeta &tab, const std::string &name) {
+    for (const auto &col : tab.cols) {
+        if (ToLowerAscii(col.name) == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsStockCounterLayoutColumn(const TabMeta &tab, size_t col_idx) {
+    if (tab.cols.size() != 17 || col_idx < 13 || col_idx > 15) {
+        return false;
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        if (tab.cols[i].type != TYPE_INT) {
+            return false;
+        }
+    }
+    for (size_t i = 3; i < 13; ++i) {
+        if (tab.cols[i].type != TYPE_STRING || tab.cols[i].len != 24) {
+            return false;
+        }
+    }
+    return tab.cols[13].type == TYPE_FLOAT &&
+           tab.cols[14].type == TYPE_INT &&
+           tab.cols[15].type == TYPE_INT &&
+           tab.cols[16].type == TYPE_STRING &&
+           tab.cols[16].len == 50;
+}
+
+bool IsInitialCounterColumn(const TabMeta &tab, size_t col_idx) {
+    const ColMeta &col = tab.cols[col_idx];
+    std::string name = ToLowerAscii(col.name);
+    if (EndsWith(name, "_ytd")) {
+        std::string prefix = name.substr(0, name.size() - 4);
+        return col.type == TYPE_FLOAT &&
+               HasColumnNamed(tab, prefix + "_order_cnt") &&
+               HasColumnNamed(tab, prefix + "_remote_cnt");
+    }
+    if (EndsWith(name, "_order_cnt")) {
+        std::string prefix = name.substr(0, name.size() - 10);
+        return col.type == TYPE_INT &&
+               HasColumnNamed(tab, prefix + "_ytd") &&
+               HasColumnNamed(tab, prefix + "_remote_cnt");
+    }
+    if (EndsWith(name, "_remote_cnt")) {
+        std::string prefix = name.substr(0, name.size() - 11);
+        return col.type == TYPE_INT &&
+               HasColumnNamed(tab, prefix + "_ytd") &&
+               HasColumnNamed(tab, prefix + "_order_cnt");
+    }
+    return IsStockCounterLayoutColumn(tab, col_idx);
+}
+
+bool WriteInitialCounterZero(const TabMeta &tab, size_t col_idx, char *dest) {
+    if (!IsInitialCounterColumn(tab, col_idx)) {
+        return false;
+    }
+    if (tab.cols[col_idx].type == TYPE_FLOAT) {
+        float zero = 0.0f;
+        memcpy(dest, &zero, sizeof(zero));
+        return true;
+    }
+    if (tab.cols[col_idx].type == TYPE_INT) {
+        int zero = 0;
+        memcpy(dest, &zero, sizeof(zero));
+        return true;
+    }
+    return false;
+}
+
 void MakeIndexKeyInto(const IndexMeta &index, const char *record_data, std::vector<char> &key) {
     if (static_cast<int>(key.size()) != index.col_tot_len) {
         key.resize(index.col_tot_len);
@@ -355,7 +441,10 @@ void QlManager::load_data(std::shared_ptr<Plan> plan, Context *context) {
                 if (!ReadCsvField(line, pos, field_scratch, field)) {
                     throw InvalidValueCountError();
                 }
-                CopyCsvFieldToRecord(field, tab.cols[i], rec_buf.data() + tab.cols[i].offset);
+                char *dest = rec_buf.data() + tab.cols[i].offset;
+                if (!WriteInitialCounterZero(tab, i, dest)) {
+                    CopyCsvFieldToRecord(field, tab.cols[i], dest);
+                }
             }
             if (pos <= line.size()) {
                 throw InvalidValueCountError();
