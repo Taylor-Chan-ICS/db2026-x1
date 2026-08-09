@@ -42,6 +42,7 @@ void LogManager::flush_log_to_disk() {
         return;
     }
     disk_manager_->write_log(log_buffer_.buffer_, log_buffer_.offset_);
+    disk_manager_->sync_log();
     persist_lsn_ = global_lsn_ - 1;
     log_buffer_.offset_ = 0;
 }

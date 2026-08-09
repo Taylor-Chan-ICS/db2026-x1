@@ -257,3 +257,12 @@ void DiskManager::write_log(char *log_data, int size) {
         throw UnixError();
     }
 }
+
+void DiskManager::sync_log() {
+    if (log_fd_ == -1) {
+        log_fd_ = open_file(LOG_FILE_NAME);
+    }
+    if (fdatasync(log_fd_) < 0) {
+        throw UnixError();
+    }
+}
